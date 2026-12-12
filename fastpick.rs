@@ -19,12 +19,23 @@
 //   finish [--dry]          AXPress 'Finish assessment' button
 //   confirm [--dry]         AXPress exact 'Finish' first, else button containing 'Confirm'
 //   back [--dry]            AXPress button with exact title/desc 'Back'
+//   press <substr> [--dry]  AXPress first pressable (Button/Link/Radio/CheckBox)
+//                           whose title/desc/value contains substr
+//   pressn <n> <substr> [--dry]  AXPress nth pressable match (1-based)
+//   pressexact <text> [--dry]    AXPress first pressable with exact title/desc
+//   list <substr>           read-only: pressable matches with index (for pressn)
+//   header                  one-shot page summary: key static texts + strip
+//                           counts + radio count (no screenshot needed)
 //   --dry / dry-run anywhere after the command = print target, do NOT press.
 //
 // Safety: read-only commands (dump/quiz/options/radios/strip/find) never press.
 // Press commands require an explicit target match; --dry prints coords only.
 // AX trust: if the terminal lacks Accessibility permission, AX calls return
 // error -25211 and this tool says so instead of printing empty results.
+// Renderer AX: Electron only builds the web AX tree when the app element
+// reports AXEnhancedUserInterface=true (set via AXUIElementSetAttributeValue
+// below on every run; without it the tree collapses to ~10 shell nodes).
+// Verified live 12 Dec: setting it took dump COUNT 10 -> 573.
 
 use std::collections::VecDeque;
 use std::ffi::CString;
@@ -49,6 +60,11 @@ extern "C" {
         el: AXUIElementRef,
         attr: CFStringRef,
         value: *mut CFTypeRef,
+    ) -> i32;
+    fn AXUIElementSetAttributeValue(
+        el: AXUIElementRef,
+        attr: CFStringRef,
+        value: CFTypeRef,
     ) -> i32;
     fn AXUIElementPerformAction(el: AXUIElementRef, action: CFStringRef) -> i32;
     fn AXValueGetValue(value: CFTypeRef, ty: i32, out: *mut c_void) -> i32;
@@ -221,6 +237,11 @@ fn children_of(el: AXUIElementRef) -> Vec<AXUIElementRef> {
 fn walk(root: AXUIElementRef) -> Vec<Node> {
     let mut nodes: Vec<Node> = Vec::new();
     let mut stack: VecDeque<(AXUIElementRef, usize)> = VecDeque::new();
+    // The AXEnhancedUserInterface wake-up makes the app element list
+    // itself among its own AXChildren; without a visited set the walk
+    // loops on the root forever (observed: COUNT 11215 all AXApplication).
+    let mut seen: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    seen.insert(root as usize);
     stack.push_back((root, 0));
     while let Some((el, depth)) = stack.pop_front() {
         if nodes.len() >= MAX_NODES {
@@ -255,11 +276,27 @@ fn walk(root: AXUIElementRef) -> Vec<Node> {
             let mut rev: Vec<AXUIElementRef> = kids.into_iter().collect();
             rev.reverse();
             for k in rev {
-                stack.push_front((k, depth + 1));
+                if seen.insert(k as usize) {
+                    stack.push_front((k, depth + 1));
+                }
             }
         }
     }
     nodes
+}
+
+// Electron/Chromium only exposes the renderer (web) AX tree when the app
+// element has AXEnhancedUserInterface=true. Setting it on the app element
+// (not the window — that errors -10006) wakes the tree up without a
+// relaunch. Idempotent; safe to call on every run.
+fn ensure_enhanced(app: AXUIElementRef) {
+    let attr = cf_str("AXEnhancedUserInterface");
+    if !attr.is_null() {
+        unsafe {
+            let _ = AXUIElementSetAttributeValue(app, attr, kCFBooleanTrue);
+            CFRelease(attr);
+        }
+    }
 }
 
 fn press(el: AXUIElementRef) -> i32 {
@@ -313,6 +350,18 @@ fn is_strip_circle(n: &Node) -> bool {
         && (n.desc.ends_with(": Not attempted") || n.desc.ends_with(": Submitted"))
 }
 
+fn is_pressable(n: &Node) -> bool {
+    matches!(n.role.as_str(), "AXButton" | "AXLink" | "AXRadioButton" | "AXCheckBox" | "AXMenuItem")
+}
+
+fn matches_contains(n: &Node, needle: &str) -> bool {
+    n.title.contains(needle) || n.desc.contains(needle) || n.value.contains(needle)
+}
+
+fn matches_exact(n: &Node, needle: &str) -> bool {
+    n.title == needle || n.desc == needle || n.value == needle
+}
+
 fn center(n: &Node) -> (i64, i64) {
     ((n.x + n.w / 2.0) as i64, (n.y + n.h / 2.0) as i64)
 }
@@ -320,7 +369,7 @@ fn center(n: &Node) -> (i64, i64) {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
-        eprintln!("usage: .ugsot_fast dump|quiz|options|radios|strip|find <s>|pick <n> [--dry]|next|prev|goto <n>|gotoname <s>|finish|confirm|back [--dry]");
+        eprintln!("usage: .ugsot_fast dump|quiz|options|radios|strip|find <s>|pick <n> [--dry]|next|prev|goto <n>|gotoname <s>|finish|confirm|back|press <s>|pressn <n> <s>|pressexact <s>|list [s]|header [--dry]");
         std::process::exit(2);
     }
     let dry = args.iter().any(|a| a == "--dry" || a == "dry-run" || a == "-n");
@@ -341,6 +390,7 @@ fn main() {
         std::process::exit(1);
     }
 
+    ensure_enhanced(app);
     // Window: AXWindows[0] of the app element; fall back to app element.
     let win_el: AXUIElementRef = {
         let (err, v) = copy_attr(app, "AXWindows");
@@ -359,7 +409,17 @@ fn main() {
         w
     };
 
-    let nodes = walk(win_el);
+    let mut nodes = walk(win_el);
+    // The enhanced-UI wake-up can take a moment on a cold renderer; if the
+    // tree still looks collapsed, give it one short retry before giving up.
+    if nodes.len() <= 10 {
+        std::thread::sleep(std::time::Duration::from_millis(900));
+        ensure_enhanced(app);
+        let retry = walk(win_el);
+        if retry.len() > nodes.len() {
+            nodes = retry;
+        }
+    }
 
     // AX trust / empty-tree diagnostic on any command.
     if nodes.len() <= 1 {
@@ -476,14 +536,18 @@ fn main() {
                     std::process::exit(2);
                 }
             };
+            // Prefer on-screen radios (w/h > 0): sidebar/tab radios are
+            // 0x0 ghosts that would offset the 1-based option index.
+            let on_screen: Vec<&Node> = nodes.iter().filter(|n| n.role == "AXRadioButton" && n.w > 0.0 && n.h > 0.0).collect();
             let mut idx = 0usize;
             let mut found: Option<&Node> = None;
-            for n in &nodes {
-                if n.role == "AXRadioButton" {
-                    idx += 1;
-                    if idx == target {
-                        found = Some(n);
-                        break;
+            if !on_screen.is_empty() {
+                if let Some(n) = on_screen.get(target - 1) { found = Some(n); }
+            } else {
+                for n in &nodes {
+                    if n.role == "AXRadioButton" {
+                        idx += 1;
+                        if idx == target { found = Some(n); break; }
                     }
                 }
             }
@@ -582,14 +646,64 @@ fn main() {
                 None => println!("no Confirm button found"),
             }
         }
-        "back" => {
-            let exact = nodes
-                .iter()
-                .find(|n| n.role == "AXButton" && (n.title == "Back" || n.desc == "Back"));
-            match exact {
+                "back" => {
+            let exact = nodes.iter().find(|n| n.role == "AXButton" && (n.title == "Back" || n.desc == "Back"));
+            let starts = nodes.iter().find(|n| n.role == "AXButton" && (n.title.starts_with("Back") || n.desc.starts_with("Back")));
+            match exact.or(starts) {
                 Some(n) => do_press(n, "Back"),
                 None => println!("no Back button found"),
             }
+        }
+        "press" | "pressn" | "pressexact" => {
+            let (want_n, needle): (usize, String) = if cmd == "pressn" {
+                let n: usize = match arg1.and_then(|s| s.parse::<usize>().ok()) {
+                    Some(v) if v >= 1 => v,
+                    _ => { eprintln!("usage: .ugsot_fast pressn <n> <substr>"); std::process::exit(2); }
+                };
+                let text = rest.iter().skip(2).map(|s| s.as_str()).collect::<Vec<_>>().join(" ");
+                if text.is_empty() { eprintln!("usage: .ugsot_fast pressn <n> <substr>"); std::process::exit(2); }
+                (n, text)
+            } else {
+                let text = rest.iter().skip(1).map(|s| s.as_str()).collect::<Vec<_>>().join(" ");
+                if text.is_empty() { eprintln!("usage: .ugsot_fast {} <substr>", cmd); std::process::exit(2); }
+                (1usize, text)
+            };
+            let mut hits: Vec<&Node> = Vec::new();
+            for n in &nodes {
+                if !is_pressable(n) { continue; }
+                let hit = if cmd == "pressexact" { matches_exact(n, &needle) } else { matches_contains(n, &needle) };
+                if hit { hits.push(n); }
+            }
+            if hits.len() < want_n {
+                println!("press target '{}' #{} not found (matches={})", needle, want_n, hits.len());
+            } else {
+                let n = hits[want_n - 1];
+                do_press(n, &format!("{} '{}' #{}", cmd, needle, want_n));
+            }
+        }
+        "list" => {
+            let needle = rest.iter().skip(1).map(|s| s.as_str()).collect::<Vec<_>>().join(" ");
+            let mut idx = 0usize;
+            for n in &nodes {
+                if is_pressable(n) && (needle.is_empty() || matches_contains(n, &needle)) {
+                    idx += 1;
+                    let (cx, cy) = center(n);
+                    println!("#{idx} {} @({cx},{cy}) {}x{} title='{}' desc='{}' value='{}'", n.role, n.w as i64, n.h as i64, n.title, n.desc, n.value);
+                }
+            }
+            if idx == 0 { println!("no pressable matches"); }
+        }
+        "header" => {
+            let keys = ["Post-class", "Pre-class", "assessment", "ASSESSMENT", "QUESTION", "PRACTICE", "Answer saved", "Score", "Passed", "questions answered", "All caught up", "Nothing to submit", "to submit", "Submit", "best", "Lecture", "lecture"];
+            for n in &nodes {
+                if n.role == "AXStaticText" && !n.value.is_empty() && keys.iter().any(|k| n.value.contains(k)) {
+                    println!("{}", n.value);
+                }
+            }
+            let mut sub = 0usize; let mut tot = 0usize;
+            for n in &nodes { if is_strip_circle(n) { tot += 1; if n.desc.ends_with(": Submitted") { sub += 1; } } }
+            let radios = nodes.iter().filter(|n| n.role == "AXRadioButton").count();
+            println!("STRIP submitted={} total={} radios={} nodes={}", sub, tot, radios, nodes.len());
         }
         _ => {
             eprintln!("unknown command '{}'", cmd);

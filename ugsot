@@ -1,14 +1,15 @@
 #!/bin/bash
 # ugsot — CLI harness for the UGSOT Student assessment app
-# Subcommands: desc | quiz | options | radios | pick <1-4> | next | prev | state | finish | confirm | back | goto <n> | strip | start | code <file> | run | submitcode | editor | web <htmlfile> <cssfile> | webinline <file> | results
+# Subcommands: focus | read | nav <tab> | click <text> | press <substr> | pressn <n> <substr> | pressexact <text> | list [substr] | header | find <substr> | shot [path] | desc | quiz | options | radios | pick <1-4> | next | prev | state | finish | confirm | back | goto <n> | strip | start | code <file> | run | submitcode | editor | web <htmlfile> <cssfile> | webinline <file> | results
 # Fast path: AX reads/presses (quiz desc options radios pick next prev goto
 # gotoname strip finish confirm back) go through the Rust helper `.ugsot_fast`
 # (source: fastpick.rs) when present — one native process, ~0.04s vs ~0.25s+
 # per osascript spawn — with the original AppleScript kept as fallback.
-# KNOWN LIMIT (verified 12 Dec): when the renderer AX tree is collapsed
-# (front window exposes only ~10 AX nodes), BOTH paths return empty and
-# neither presses anything. That is an app-side state, not a harness bug;
-# do not debug it by pressing. Rebuild via re-entering the assessment.
+# KNOWN LIMIT: Electron only builds the renderer AX tree when the app
+# element has AXEnhancedUserInterface=true. Both the Rust helper and the
+# AppleScript fallbacks below set it automatically (on the app element,
+# not the window). Without it the tree collapses to ~10 shell nodes and
+# both paths return empty — verified live 12 Dec (COUNT 10 -> 573).
 # Force the AppleScript path with UGSOT_NO_FAST=1. Rebuild the helper with:
 #   SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX15.4.sdk rustc -O -o .ugsot_fast fastpick.rs
 # (the default MacOSX27.0 SDK .tbd files are malformed for this linker.)
@@ -17,6 +18,18 @@ APP="uGSOT Student"
 HARNESS_DIR="$(cd "$(dirname "$0")" && pwd)"
 SESSION="$HARNESS_DIR/session.json"
 FAST="$HARNESS_DIR/.ugsot_fast"
+
+# ensure_ax: force a renderer AX tree rebuild. Electron exposes web content
+# only while AXEnhancedUserInterface=true, but re-setting an already-true
+# attribute is a no-op and does NOT rebuild a stale/collapsed subtree (grid
+# pages fall back to ~137 sidebar-only nodes). Toggling false -> true forces
+# the rebuild (verified live: 137 -> 396 nodes, all 15 course buttons back).
+ensure_ax() {
+  osascript \
+    -e 'tell application "System Events" to tell process "uGSOT Student" to set value of attribute "AXEnhancedUserInterface" to false' \
+    -e 'tell application "System Events" to tell process "uGSOT Student" to set value of attribute "AXEnhancedUserInterface" to true' >/dev/null 2>&1
+  sleep 1
+}
 
 # fast_try <fast-args...> : run the Rust helper; exit 0 only if it found a
 # real target (non-empty stdout and no shell error text). Prints nothing
@@ -32,7 +45,53 @@ fast_try() {
   printf '%s\n' "$out"
 }
 
+  case "$1" in
+  focus|read|nav|click|clickn|desc|quiz|options|radios|pick|next|prev|goto|strip|finish|confirm|back|gotoname|editor|run|submitcode|press|pressn|pressexact|list|header|find)
+    ensure_ax ;;
+esac
+
 case "$1" in
+  focus)
+    # Bring app frontmost + raise window, print geometry + header (verify with, no screenshot).
+    osascript -e 'tell application "uGSOT Student" to activate' >/dev/null 2>&1; sleep 0.5
+    osascript -e 'tell application "System Events" to tell process "uGSOT Student" to perform action "AXRaise" of front window' >/dev/null 2>&1; sleep 0.5
+    osascript -e 'tell application "System Events" to tell process "uGSOT Student" to set p to position of front window
+      tell application "System Events" to tell process "uGSOT Student" to set s to size of front window
+      return "window @(" & (item 1 of p) & "," & (item 2 of p) & ") " & (item 1 of s) & "x" & (item 2 of s)' 2>&1
+    OUT=$(fast_try header) && printf '%s\n' "$OUT"
+    ;;
+  read)
+    # Whole-page readable AX text (= quiz dump). Command-oriented: no screenshot.
+    OUT=$(fast_try quiz) && { printf '%s\n' "$OUT"; exit 0; }
+    echo "read: AX empty (tree collapsed?)" >&2; exit 1
+    ;;
+  nav)
+    [ -n "$2" ] || { echo "usage: ugsot nav <tab-or-link-text>" >&2; exit 1; }
+    OUT=$(fast_try press "$2") || { echo "nav: '$2' not pressed (see list/header)" >&2; exit 1; }
+    printf '%s\n' "$OUT"; sleep 2
+    echo "--- header after nav ---"
+    OUT2=$(fast_try header) && printf '%s\n' "$OUT2"
+    ;;
+  click)
+    # Generic whole-app click by visible text (= press). Verify after with header/read.
+    [ -n "$2" ] || { echo "usage: ugsot click <text>" >&2; exit 1; }
+    OUT=$(fast_try press "$2") && { printf '%s\n' "$OUT"; exit 0; }
+    echo "click: '$2' not found (see: ugsot list '$2')" >&2; exit 1
+    ;;
+  clickn)
+    [ -n "$3" ] || { echo "usage: ugsot clickn <n> <text>  (n = index from: ugsot list <text>)" >&2; exit 1; }
+    OUT=$(fast_try pressn "$2" "$3") && { printf '%s\n' "$OUT"; exit 0; }
+    echo "clickn: match #$2 for '$3' not found" >&2; exit 1
+    ;;
+  shot)
+    # Screenshot of app window to file (for record/debugging; agent does NOT read it by default — verify via header/read instead).
+    OUTPATH="${2:-/tmp/ugsot-shot.png}"
+    WIN=$(osascript -e 'tell application "System Events" to tell process "uGSOT Student" to get position of front window' 2>/dev/null)
+    WX=$(echo "$WIN" | awk -F", " '{print $1}'); WY=$(echo "$WIN" | awk -F", " '{print $2}')
+    WINH=$(osascript -e 'tell application "System Events" to tell process "uGSOT Student" to get size of front window' 2>/dev/null)
+    WW=$(echo "$WINH" | awk -F", " '{print $1}'); WH=$(echo "$WINH" | awk -F", " '{print $2}')
+    screencapture -x -R${WX},${WY},${WW},${WH} "$OUTPATH" && echo "saved $OUTPATH (${WW}x${WH} @ $WX,$WY)"
+    ;;
   desc)
     if fast_try quiz >/dev/null 2>&1 && OUT=$(fast_try quiz) && [ -n "$OUT" ]; then printf '%s\n' "$OUT"; exit 0; fi
     # Full Description text via AX (includes below-fold text with height 0).
@@ -118,6 +177,54 @@ case "$1" in
     ;;
   quiz)
     OUT=$(fast_try quiz) && { printf '%s\n' "$OUT"; exit 0; }
+    ;;
+  header)
+    OUT=$(fast_try header) && { printf '%s\n' "$OUT"; exit 0; }
+    echo "header unavailable via fast path" >&2; exit 1
+    ;;
+  find)
+    [ -n "$2" ] || { echo "usage: ugsot find <substr>" >&2; exit 1; }
+    OUT=$(fast_try find "$2") && { printf '%s\n' "$OUT"; exit 0; }
+    echo "find: no match via fast path" >&2; exit 1
+    ;;
+  list)
+    OUT=$(fast_try list "$2") && { printf '%s\n' "$OUT"; exit 0; }
+    echo "list: no pressable matches" >&2; exit 1
+    ;;
+  press|pressn|pressexact)
+    [ -n "$2" ] || { echo "usage: ugsot press <substr> | pressn <n> <substr> | pressexact <text>" >&2; exit 1; }
+    OUT=$(fast_try "$@") && { printf '%s\n' "$OUT"; exit 0; }
+    # AppleScript fallback: AXPress first pressable whose title/desc/value contains $needle (for press) — guards: runs only if fast path found nothing real
+    if [ "$1" = "press" ]; then
+      osascript -e '
+        tell application "System Events" to tell process "uGSOT Student"
+          set els to entire contents of front window
+          repeat with e in els
+            try
+              set r to role of e
+              if r is "AXButton" or r is "AXLink" or r is "AXRadioButton" or r is "AXCheckBox" then
+                set t to ""; set d to ""; set v to ""
+                try
+                  set t to title of e
+                end try
+                try
+                  set d to description of e
+                end try
+                try
+                  set v to value of e
+                end try
+                if t contains "'"$2"'" or d contains "'"$2"'" or v contains "'"$2"'" then
+                  perform action "AXPress" of e
+                  return "pressed " & r & " '"$2"'"
+                end if
+              end if
+            end try
+          end repeat
+          return "press target not found"
+        end tell'
+    else
+      echo "press target not found (fast path miss)" >&2; exit 1
+    fi
     ;;
   options)
     OUT=$(fast_try options) && { printf '%s\n' "$OUT"; exit 0; }
@@ -557,7 +664,7 @@ AS_EOF
       end tell'
     ;;
   *)
-    echo "usage: ugsot desc|quiz|options|radios|pick <1-4>|next|prev|state|finish|confirm|back|goto <n>|strip|start|code <file>|run|submitcode|editor|gotoname <title>|web <html> <css>|webinline <file>|results" >&2
+    echo "usage: ugsot focus|read|nav <tab>|click <text>|press <s>|pressn <n> <s>|pressexact <s>|list [s]|header|find <s>|shot [path]|desc|quiz|options|radios|pick <1-4>|next|prev|state|finish|confirm|back|goto <n>|strip|start|code <file>|run|submitcode|editor|gotoname <title>|web <html> <css>|webinline <file>|results" >&2
     exit 1
     ;;
 esac
