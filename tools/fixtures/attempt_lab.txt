@@ -1,0 +1,4 @@
+STRIP submitted=0 total=1 radios=0 nodes=640
+LINUX LAB
+Machine ready — you are root
+Terminal

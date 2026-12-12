@@ -1,5 +1,9 @@
+STRIP submitted=1 total=3 radios=4 nodes=198
 Exam in progress. Your other tabs come back when you submit.
 QUESTION 2 OF 3
+CHOOSE ONE ANSWER
 Which HTML element is commonly used to group larger sections of content?
-Saves automatically ·
-Submit as often as you like until you press Finish — your best Submit before Finish counts.
+A. <section>
+B. <div>
+C. <group>
+D. <span>

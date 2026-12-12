@@ -1,0 +1,9 @@
+STRIP submitted=0 total=0 radios=0 nodes=806
+Dashboard
+My Courses
+Web Essentials Basics 1
+Assessments
+To do 12
+All 24
+Start after-class attempt
+Start Assessment

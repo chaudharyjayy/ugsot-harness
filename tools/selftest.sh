@@ -1,30 +1,36 @@
 #!/usr/bin/env bash
-# Lane C offline selftest — runs fully with the app closed.
-# Good fixtures must classify + verify clean; broken fixtures must be rejected.
+# Lane C selftest — runs tools/state.py over tools/fixtures/ and compares
+# against expected.tsv. App not needed; python3 stdlib only.
 set -u
 cd "$(dirname "$0")/.."
-DIR="${1:-tools/fixtures}"
-GOOD="live-attempt-web doc-rubric-results synthetic-mcq synthetic-rubric-complete"
-BROKEN="broken-attempt synthetic-rubric-broken"
+EXPECTED="${1:-tools/fixtures/expected.tsv}"
 fail=0
-for stem in $GOOD; do
-  out=$(python3 tools/state.py --fixture "$stem" --fixtures-dir "$DIR" --verify 2>/tmp/state_err.$$)
-  rc=$?
-  if [ $rc -ne 0 ]; then
-    echo "FAIL $stem (exit $rc)"; cat /tmp/state_err.$$; fail=1
-  elif ! echo "$out" | python3 -m json.tool >/dev/null 2>&1; then
-    echo "FAIL $stem (output is not valid JSON)"; fail=1
-  else
-    echo "PASS $stem"
+n=0
+while IFS=$'\t' read -r name want; do
+  case "$name" in ''|'#'*) continue ;; esac
+  f="tools/fixtures/$name.txt"
+  if [ ! -f "$f" ]; then
+    echo "FAIL $name (fixture missing)"
+    fail=1
+    continue
   fi
-done
-for stem in $BROKEN; do
-  if python3 tools/state.py --fixture "$stem" --fixtures-dir "$DIR" --verify >/dev/null 2>&1; then
-    echo "FAIL $stem (--verify should have rejected it)"; fail=1
-  else
-    echo "PASS $stem (verify correctly rejected)"
+  if ! out=$(python3 tools/state.py --text "$f" 2>/tmp/state_err.$$); then
+    echo "FAIL $name (state.py exited non-zero)"; cat /tmp/state_err.$$; fail=1; continue
   fi
-done
+  got=$(printf '%s' "$out" | python3 -c 'import json,sys; print(json.load(sys.stdin)["state"])')
+  nev=$(printf '%s' "$out" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["evidence"]))')
+  n=$((n + 1))
+  if [ "$got" != "$want" ]; then
+    echo "FAIL $name expected=$want got=$got"
+    fail=1
+  elif [ "$got" != "unknown" ] && [ "$nev" -eq 0 ]; then
+    echo "FAIL $name (classification cites no evidence)"
+    fail=1
+  else
+    echo "ok   $name -> $got"
+  fi
+done < "$EXPECTED"
 rm -f /tmp/state_err.$$
+echo "$n fixture(s) checked"
 [ $fail -eq 0 ] && echo "selftest: all green" || echo "selftest: FAILURES"
 exit $fail

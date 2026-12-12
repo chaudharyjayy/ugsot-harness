@@ -1,79 +1,67 @@
-# tools/ — screen-state extractor (Lane C, FreePi)
+# tools/ — screen-state classifier (Lane C, FreePi)
 
-`state.py` turns what the uGSOT app is showing into one JSON model, so a driver
-never has to re-parse prose per screen. **Read-only by construction**: it shells
-out only to `ugsot read`, `header`, `list`, `radios` — it cannot press, pick,
-focus, start or finish. Python 3 standard library only, zero pip installs.
+`state.py` answers one question: **which screen is the uGSOT app on?** It
+classifies a captured `./ugsot read` (+ header) output into one of 11 classes
+and cites the literal substring(s) that decided it. Standard library only,
+zero pip installs. **Read-only by construction** — it shells out only to
+`ugsot read` / `header`; it cannot press, pick, focus, start or finish.
 
 ## Usage
 
 ```bash
-python3 tools/state.py                        # live capture (app must be running)
-python3 tools/state.py --fixture live-attempt-web --verify   # offline, from fixtures
-bash tools/selftest.sh                        # all fixtures, app closed
+python3 tools/state.py --text tools/fixtures/attempt_web.txt   # classify a capture
+python3 tools/state.py --json capture.json                     # {"read": ..., "header": ...}
+python3 tools/state.py --live                                  # read-only live capture
+bash tools/selftest.sh                                         # all fixtures vs expected.tsv, app closed
 ```
 
-Exit codes: `0` ok, `1` live capture failed, `2` `--verify` found a violation.
+Output: one JSON object — `{"state", "evidence", "confidence", "nodes", "source"}`.
 
-## Schema (one JSON object)
+- `state` — one of the 11 classes (below).
+- `evidence` — the literal substring(s) that decided it (normalized form:
+  NBSP U+00A0 is matched as a plain space, so `"To do 12"` is cited as
+  `"To do"`). Empty **only** for `unknown`, by design.
+- `confidence` — `high` (decisive literal / structural), `medium`
+  (node-count fingerprint only), `low` (unknown).
+- `nodes` — node count from the `STRIP … nodes=N` header line, when present.
 
-| Field | Meaning | Source |
-|---|---|---|
-| `screen` | `grid` \| `course-lectures` \| `course-assessments` \| `attempt` \| `rubric` \| `unknown` | classification, see below |
-| `source` | `live` or `fixture:<name>` | provenance |
-| `attempt.kind` | `in-class-after-class` \| `in-class-practice` \| `post-class` \| null | read: "marked on its own" / "not graded" / "Post-class" |
-| `attempt.items_total` / `items_done` | attempt counter | header `STRIP submitted=N total=M` |
-| `attempt.question` | `{n, of, kind}` from `QUESTION n OF m` (MCQ numbering restarts per kind) | read |
-| `attempt.item_kinds_observed` | kinds actually observed (never guessed for unseen items) | read+list+radios |
-| `attempt.countdown` | `HH:MM:SS` deadline line | read |
-| `attempt.nav_locked` | "Exam in progress..." banner seen | read |
-| `current_item` | `{kind, title, points, files}` for the item on screen | read + list |
-| `items` | item buttons: `{stem, status}` (`: Not attempted/Attempted/Submitted`) | list descs |
-| `options` | MCQ options `{letter, text}` | `radios` (`RADIO @(...) title='A' value='...'`) |
-| `rubric` | results checklist `[{check, score, max, context}]` | read |
-| `rubric_total` | `{score, max}` from `Score: X / 100` | read |
-| `policies` | policy lines (autosave, best-submit, tab-switch recording, deadline) | header+read |
-| `evidence` | `read_lines`, `radios_lines`, `list_nodes`, `header_lines` | raw counts |
-| `warnings` | honest caveats (e.g. abbreviated rubric capture) | parser |
+## Classes and decision order
 
-Matching normalises NBSP (`U+00A0`) / zero-width chars **for matching only**;
-kept text is verbatim.
+Checked top to bottom; first match wins:
 
-## Detection rules
-
-1. **rubric** — `Score: X / 100` present, or ≥3 `n / m` check lines.
-2. **attempt** — header first line `ASSESSMENT` or a `STRIP` line.
-3. **course-assessments** — pressable descs contain `Start after-class attempt`
-   or a `To do` filter label (NBSP-normalised match).
-4. **course-lectures** — `Start Assessment` descs plus `Lecture` in read.
-5. **grid** — `My Courses` + `Semester` in read (conservative; see Unverified).
-6. Otherwise **unknown** — a valid, honest answer.
-
-Current-item kind: `web` if `Live preview`/file-tab buttons present, else
-`code` if `class Solution` in read, else `mcq` if options or `STRIP radios>0`.
+1. `results` — `Score:` **and** `/ 100` (the Results rubric).
+2. `lecture_video` — `nodes == 1` (STRIP) or `AXHelpTag` present.
+3. `attempt_lab` — `LINUX LAB` or `Machine ready`.
+4. `attempt_web` — `Live preview` (+ `index.html` / `styles.css` as extra evidence when present).
+5. `attempt_mcq` — `QUESTION n OF m` or `CHOOSE ONE ANSWER`.
+6. `assessment_list` — `Assessments` + `To do` + `All <n>` (NBSP in "To do N" is normalized).
+7. `course_grid` — `My Courses` **and** nodes 390–400 ("My Courses" is in the sidebar of every page, so the fingerprint decides).
+8. `subject_page` — nodes 1150–1180.
+9. `sidebar_only` — nodes 130–145.
+10. `collapsed` — nodes 2–17.
+11. `unknown` — nothing matched; honest fallback.
 
 ## What is deliberately not modelled
 
-- Kinds of items not currently on screen (only the shown item is classified).
-- anything not present in the four captured outputs — no guessing, no defaults.
+- Item kinds, options, rubric entries, item stems — the richer JSON model
+  lives in this file's history (`13667f9`); this rewrite is the
+  classifier-only interface the lane spec asks for.
+- Anything not present in the captured text — no guessing, no defaults.
 
-## Fixture provenance
+## Fixture provenance (see docs/STATE_DETECTION.md for the full table)
 
 | Fixture | Provenance |
 |---|---|
-| `live-attempt-web.*` | **Real** read-only capture, 12 Dec, Lecture 22 after-class attempt (web item, 0/7). |
-| `doc-rubric-results.read` | **Real** Results capture quoted in `ASSESSMENT_LOGIC_CORES.md` §4 (abbreviated there with `...`). |
-| `synthetic-mcq.*`, `synthetic-rubric-complete/broken` | **Synthetic**, clearly named; exercise parser paths no live capture covers yet. |
-| `broken-attempt.*` | Real capture with `STRIP submitted` corrupted 0→9; `--verify` must reject. |
+| `attempt_web.txt` | **Real** capture (12 Dec, header + read, attempt page). |
+| `results.txt` | **Real** Results capture quoted in `ASSESSMENT_LOGIC_CORES.md` §4. |
+| all others | **Synthetic**, built from measured literals/node counts; no PII in any fixture. |
 
 ## Unverified (honest limits)
 
-- **grid / course-lectures / course-assessments screens**: unreachable live
-  while an attempt is open (nav tabs lock — measured fact), so no real
-  fixtures yet and rules 3–5 rest on doc descriptions only. Classify as
-  `unknown` rather than trust them until real captures land.
-- **MCQ radios via fast path**: format taken from `fastpick.rs` header docs;
-  no real MCQ capture yet (current attempt is on a web item).
-- **rubric label vs reason split**: `check` is the nearest preceding text
-  line; a full 10-check capture is needed to pin the exact pairing.
-- Header `STRIP` line is assumed stable across attempt flavours.
+- `course_grid` / `subject_page` / `sidebar_only` / `collapsed` /
+  `lecture_video` / `assessment_list` / `attempt_lab` / `attempt_mcq`
+  fixtures are synthetic — the app sat on one screen (attempt) while this
+  lane ran, and offline agents must not navigate. Rules are grounded in
+  measured literals and node-count fingerprints, but a real capture per
+  class should replace each synthetic fixture as soon as navigation is
+  possible.

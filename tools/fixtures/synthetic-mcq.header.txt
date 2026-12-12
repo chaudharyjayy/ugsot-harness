@@ -1,3 +1,0 @@
-ASSESSMENT
-Saves automatically · Submit as often as you like until you press Finish — your best Submit before Finish counts.
-STRIP submitted=1 total=3 radios=4 nodes=198
