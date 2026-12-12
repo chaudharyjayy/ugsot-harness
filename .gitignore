@@ -1,6 +1,9 @@
 # Per-machine build artifacts — rebuild with ./build.sh
 .ugsot_fast
 .ocr_bin
+# Rust compilation artifacts
+*.rmeta
+*.rcgu.o
 # Runtime state written by the harness
 session.json
 # macOS noise

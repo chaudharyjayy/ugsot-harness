@@ -201,6 +201,67 @@ fn size_attr(el: AXUIElementRef, name: &str) -> (f64, f64) {
     }
 }
 
+// Walk up the AX tree to find real geometry from the nearest non-zero ancestor.
+// Virtualized elements (e.g., list rows) report @(0,0) 0x0; their real position
+// is inherited from their parent container. Returns (x, y, w, h) with any
+// zero values replaced by the first non-zero ancestor's corresponding value.
+fn ancestor_real_geometry(el: AXUIElementRef) -> (f64, f64, f64, f64) {
+    let mut x: f64 = 0.0;
+    let mut y: f64 = 0.0;
+    let mut w: f64 = 0.0;
+    let mut h: f64 = 0.0;
+    let mut current = el;
+    // Parents obtained via AXParent (+1 retained) that we own and must release
+    // only when replaced or when the walk ends — never while still in use.
+    let mut owned: Option<AXUIElementRef> = None;
+    let mut depth = 0usize;
+    const MAX_PARENT_DEPTH: usize = 50;
+
+    while depth < MAX_PARENT_DEPTH {
+        let (px, py) = point_attr(current, "AXPosition");
+        let (pw, ph) = size_attr(current, "AXSize");
+
+        if px != 0.0 { x = px; }
+        if py != 0.0 { y = py; }
+        if pw != 0.0 { w = pw; }
+        if ph != 0.0 { h = ph; }
+
+        // Early exit if we have all non-zero values
+        if x != 0.0 && y != 0.0 && w != 0.0 && h != 0.0 {
+            break;
+        }
+
+        // Get parent via AXParent
+        let (err, pv) = copy_attr(current, "AXParent");
+        if err != AX_SUCCESS || pv.is_null() {
+            break;
+        }
+
+        // Check if parent is the same as current (root element)
+        if pv == current as *const c_void {
+            unsafe { CFRelease(pv); }
+            break;
+        }
+
+        // AXParent returns a +1 retained AXUIElementRef. It becomes the new
+        // `current`, so it must stay alive until replaced — releasing it here
+        // immediately was a use-after-free (segfault on every live command).
+        let parent = pv as AXUIElementRef;
+        if let Some(prev) = owned.replace(parent) {
+            unsafe { CFRelease(prev); }
+        }
+        current = parent;
+        depth += 1;
+    }
+
+    // Release the last retained parent; `el` itself is owned by the caller.
+    if let Some(last) = owned {
+        unsafe { CFRelease(last); }
+    }
+
+    (x, y, w, h)
+}
+
 #[derive(Clone)]
 struct Node {
     el: AXUIElementRef,
@@ -212,6 +273,11 @@ struct Node {
     y: f64,
     w: f64,
     h: f64,
+    // Real geometry from nearest non-zero ancestor (for virtualized elements)
+    real_x: f64,
+    real_y: f64,
+    real_w: f64,
+    real_h: f64,
 }
 
 fn children_of(el: AXUIElementRef) -> Vec<AXUIElementRef> {
@@ -253,6 +319,14 @@ fn walk(root: AXUIElementRef) -> Vec<Node> {
         let value = str_attr(el, "AXValue");
         let (x, y) = point_attr(el, "AXPosition");
         let (w, h) = size_attr(el, "AXSize");
+        // Get real geometry from ancestor for virtualized elements. Nodes with
+        // fully non-zero geometry skip the walk: it costs two AX round-trips
+        // per parent level, and only 0x0 virtualized nodes need it.
+        let (rx, ry, rw, rh) = if x != 0.0 && y != 0.0 && w != 0.0 && h != 0.0 {
+            (0.0, 0.0, 0.0, 0.0)
+        } else {
+            ancestor_real_geometry(el)
+        };
         nodes.push(Node {
             el,
             role,
@@ -263,6 +337,10 @@ fn walk(root: AXUIElementRef) -> Vec<Node> {
             y,
             w,
             h,
+            real_x: rx,
+            real_y: ry,
+            real_w: rw,
+            real_h: rh,
         });
         if depth < MAX_DEPTH {
             let kids = children_of(el);
@@ -347,23 +425,42 @@ fn find_pid() -> Option<i32> {
 
 fn is_strip_circle(n: &Node) -> bool {
     n.role == "AXButton"
-        && (n.desc.ends_with(": Not attempted") || n.desc.ends_with(": Submitted"))
+        && (normalize_whitespace(&n.desc).ends_with(": Not attempted")
+            || normalize_whitespace(&n.desc).ends_with(": Submitted"))
 }
 
 fn is_pressable(n: &Node) -> bool {
     matches!(n.role.as_str(), "AXButton" | "AXLink" | "AXRadioButton" | "AXCheckBox" | "AXMenuItem")
 }
 
+// Normalizes NBSP (U+00A0) and other whitespace variants for reliable matching.
+// AppleScript can send NBSP instead of regular space, causing matches to fail.
+fn normalize_whitespace(s: &str) -> String {
+    s.chars().map(|c| if c == '\u{00A0}' { ' ' } else { c }).collect()
+}
+
 fn matches_contains(n: &Node, needle: &str) -> bool {
-    n.title.contains(needle) || n.desc.contains(needle) || n.value.contains(needle)
+    let needle_norm = normalize_whitespace(needle);
+    normalize_whitespace(&n.title).contains(&needle_norm)
+        || normalize_whitespace(&n.desc).contains(&needle_norm)
+        || normalize_whitespace(&n.value).contains(&needle_norm)
 }
 
 fn matches_exact(n: &Node, needle: &str) -> bool {
-    n.title == needle || n.desc == needle || n.value == needle
+    let needle_norm = normalize_whitespace(needle);
+    normalize_whitespace(&n.title) == needle_norm
+        || normalize_whitespace(&n.desc) == needle_norm
+        || normalize_whitespace(&n.value) == needle_norm
 }
 
 fn center(n: &Node) -> (i64, i64) {
-    ((n.x + n.w / 2.0) as i64, (n.y + n.h / 2.0) as i64)
+    // Use real geometry (from ancestor walk) when virtual geometry is zero
+    // Virtualized elements report @(0,0) 0x0; their real position comes from parent
+    let x = if n.x != 0.0 || n.w != 0.0 { n.x } else { n.real_x };
+    let y = if n.y != 0.0 || n.h != 0.0 { n.y } else { n.real_y };
+    let w = if n.w != 0.0 { n.w } else { n.real_w };
+    let h = if n.h != 0.0 { n.h } else { n.real_h };
+    ((x + w / 2.0) as i64, (y + h / 2.0) as i64)
 }
 
 fn main() {
@@ -500,7 +597,8 @@ fn main() {
             for n in &nodes {
                 if is_strip_circle(n) {
                     idx += 1;
-                    let st = if n.desc.ends_with(": Submitted") {
+                    let desc_norm = normalize_whitespace(&n.desc);
+                    let st = if desc_norm.ends_with(": Submitted") {
                         "submitted"
                     } else {
                         "not-attempted"
@@ -516,10 +614,7 @@ fn main() {
                 std::process::exit(2);
             }
             for n in &nodes {
-                if n.title.contains(needle)
-                    || n.desc.contains(needle)
-                    || n.value.contains(needle)
-                {
+                if matches_contains(n, needle) {
                     let (cx, cy) = center(n);
                     println!(
                         "{} @({},{}) center=({},{}) title='{}' desc='{}' value='{}'",
@@ -538,7 +633,11 @@ fn main() {
             };
             // Prefer on-screen radios (w/h > 0): sidebar/tab radios are
             // 0x0 ghosts that would offset the 1-based option index.
-            let on_screen: Vec<&Node> = nodes.iter().filter(|n| n.role == "AXRadioButton" && n.w > 0.0 && n.h > 0.0).collect();
+            // Use real geometry (from ancestor walk) when virtual geometry is zero.
+            let on_screen: Vec<&Node> = nodes.iter().filter(|n| {
+                n.role == "AXRadioButton"
+                    && (n.w > 0.0 && n.h > 0.0 || n.real_w > 0.0 && n.real_h > 0.0)
+            }).collect();
             let mut idx = 0usize;
             let mut found: Option<&Node> = None;
             if !on_screen.is_empty() {
@@ -701,7 +800,12 @@ fn main() {
                 }
             }
             let mut sub = 0usize; let mut tot = 0usize;
-            for n in &nodes { if is_strip_circle(n) { tot += 1; if n.desc.ends_with(": Submitted") { sub += 1; } } }
+            for n in &nodes {
+                if is_strip_circle(n) {
+                    tot += 1;
+                    if normalize_whitespace(&n.desc).ends_with(": Submitted") { sub += 1; }
+                }
+            }
             let radios = nodes.iter().filter(|n| n.role == "AXRadioButton").count();
             println!("STRIP submitted={} total={} radios={} nodes={}", sub, tot, radios, nodes.len());
         }
