@@ -146,17 +146,29 @@ Coding questions — the one part that still touches pixels:
      tuned for a ~1024x858 window at x~446. If the window was moved or resized
      (it is 1071x858 at x=399 here), the tap can miss and the paste goes nowhere.
      So always verify the paste — step 5.
-  5. Verify the paste, and know the limits:
-       ./ugsot editor | head -5         # prints the AXTextArea value
-     If that prints "no editor found", the tree is asleep: ./ugsot focus, retry.
-     If it still fails, ONLY THEN fall back to a screenshot + OCR of the editor:
-       screencapture -x -R<wx>,<wy>,<ww>,<wh> /tmp/x.png ; ./.ocr_bin /tmp/x.png
-     (get geometry from: ./ugsot focus). Never trust a paste you have not seen.
+  5. Verify the paste, and know the limits — two different editors:
+       PYTHON editor:  ./ugsot editor | head -5     (AXTextArea; may print "no editor found")
+       WEB editor (styles.css / index.html): ./ugsot editor is ALWAYS EMPTY —
+         CodeMirror keeps its text in AXStaticText, not in the textarea. Verify with
+         ./ugsot read | grep <something-you-pasted> instead.
+     If a python paste shows nothing: ./ugsot focus, retry. If it still fails, only
+     then screenshot + OCR: screencapture -x -R<wx>,<wy>,<ww>,<wh> /tmp/x.png ;
+     ./.ocr_bin /tmp/x.png   (geometry from ./ugsot focus). Never trust a paste you
+     have not seen.
   6. ./ugsot run                        # visible samples only
   7. ./ugsot submitcode                 # samples + hidden tests = the real submit
   8. Report the ACTUAL count ("10/10 tests passed"), never just "passed".
      Below 10/10: change ONE hypothesis, re-paste, re-run, re-submit. Best submit
      before Finish counts, so resubmitting is safe.
+
+WEB (HTML/CSS) items — in-class/after-class attempts:
+  The panel has Files (index.html, styles.css), Live preview, Console and
+  Description / Results / Submits tabs. Put the code where the statement says
+  (usually "all CSS in styles.css, no <style> tag, no style= attributes").
+  Submit is free and repeatable; Finish is the one-way lock.
+  After Submit, open Results: it prints a rubric, one line per check with n/10 and
+  a reason ("nav must be in the 100px first column"). Read the 0/10 checks, fix
+  exactly those, paste, Submit again. That rubric is the spec — don't guess.
 
 Quiz questions: ./ugsot read then ./ugsot radios, decide, ./ugsot pick <1-4>
 (A=1 B=2 C=3 D=4), ./ugsot next, verify the question number advanced.
