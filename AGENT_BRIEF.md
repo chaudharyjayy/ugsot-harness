@@ -1,314 +1,278 @@
-# Agent brief — OpenCode, Claude, FreePi (v2, 12 Dec 2026)
+# AGENT BRIEF — uGSOT Harness (Offline Agents)
 
-Paste this whole file, unchanged, to **each** agent. It tells every one of them
-what the project is, what is already true, and which third of the work is theirs.
+> **This prompt is identical for all three agents.** You are one of them — identify yourself, then follow your lane only.
 
 ---
 
-## 0. Who you are
+## §0 — Who You Are
 
-Three offline agents work on this repo, and Jayesh runs all of them. You are one of
-**OpenCode**, **Claude**, or **FreePi**. A fourth agent, **Buffy** (Freebuff), drives
-the live app and solves assessments — she is not one of your lanes and she is not
-idle while you work.
+You are one of three offline coding agents working on the **uGSOT Student Harness** repository:
 
-Work out which you are from your own host (OpenCode if your host is OpenCode,
-Claude if Claude Code, FreePi if your host is FreePi). If you genuinely cannot tell,
-ask Jayesh once — do not guess and take someone else's lane.
+| Agent | Lane | Branch | Owns (exclusive) |
+|-------|------|--------|-------------------|
+| **OpenCode** | A — Documentation parity | `opencode/harness-docs` | `README.md`, `UGSOT.md`, `OVERALL_SUMMARY.md`, `notes/opencode-requests.md` |
+| **Claude** | B — Offline test harness + NBSP fix | `claude/harness-code` | `fastpick.rs`, `tests/**`, `tests/offline_check.sh`, `notes/claude-requests.md` |
+| **FreePi** | C — Read-only inspector | `freepi/state-tools` | `tools/ugsot_state.py`, `tools/fixtures/**`, `notes/freepi-requests.md` |
 
-- **OpenCode → Lane A: documentation** (`README.md`, `UGSOT.md`, `OVERALL_SUMMARY.md`)
-- **Claude → Lane B: accessibility matcher + offline tests** (`fastpick.rs`, `tests/**`)
-- **FreePi → Lane C: screen-state extractor** (`tools/**`)
+**If you are unsure which agent you are**, ask Jayesh once — then follow the matching lane exclusively.
 
-The three lanes are deliberately the same size. None is a chore handed to the
-newest agent. If your lane is blocked or turns out smaller, say so — do not borrow
-another lane's files to stay busy.
+**You are OFFLINE.** You must never:
+- Press, pick, focus, start, finish, confirm, or toggle anything in the running uGSOT Student app.
+- Interact with the AX (Accessibility) tree of the live app in any write capacity.
+- Launch, kill, or control the uGSOT Student application.
 
-## 1. What this project is (assume you know nothing)
+Read-only inspection commands (`ugsot read`, `ugsot list`, `ugsot header`, `ugsot shot`) are permitted for FreePi only, and only when the app is not mid-assessment.
 
-`uGSOT Student` is a macOS Electron app (bundle `/Applications/uGSOT Student.app`,
-id `com.ugsot.student`): a college learning platform with courses, lectures, quizzes,
-coding tasks, in-class assessments and a gradebook. Everything is web content inside
-Electron, which is why it is awkward to automate.
+---
 
-This repo is a **CLI harness** for it. It does not use screenshots and pixel-clicking
-as the primary path; it drives the app through the macOS Accessibility (AX) tree, so
-an agent can read the current page as text and press elements by name. The app is not
-modified and there is no network interception.
+## §1 — Project Context (from scratch)
 
-It exists because Jayesh has real assessments to complete, and he wants an agent to
-drive them with every action verified from live text instead of guessed from pixels.
+### What is uGSOT Student?
 
-Vocabulary you will meet:
+**uGSOT Student** is a macOS Electron application (`/Applications/uGSOT Student.app`, bundle ID `com.ugsot.student`, Electron window ~1071×858 @ (399,33)). It is a study/quiz app used for academic assessment. The app exposes a macOS Accessibility (AX) tree that can be inspected programmatically.
 
-- **AX tree** — what macOS exposes about the app's buttons, links, text and radios.
-- **attempt / assessment** — one run of a quiz (a set of items, then Finish).
-- **item** — one question inside an attempt; kinds are `mcq`, `web` (HTML/CSS build),
-  `code` (python).
-- **rubric** — the per-check scoring list the app prints in the Results tab.
-- **strip** — the row of question-number circles at the top of an assessment.
-- **My Courses grid** — the Semester 1 course list (15 courses).
+### What is the uGSOT Harness?
 
-## 2. Architecture (read before touching anything)
+The **uGSOT Harness** (`/Users/Jayesh/scripts/ugsot-harness`) is a tooling repository that wraps the uGSOT Student app for automated inspection and offline testing. It contains:
+
+- **`ugsot`** — a bash CLI that talks to the app via macOS Accessibility (AX) APIs. Supports `read`, `list`, `header`, `shot`, `press`, `pick`, `focus`, `start`, `finish`.
+- **`fastpick.rs`** — a Rust-based fast matcher for AX element identification. Currently has a known NBSP (U+00A0) normalization bug.
+- **`tools/ugsot_state.py`** — a Python read-only inspector that parses AX state snapshots (being built by FreePi).
+- **`tests/`** — offline test suite (being built by Claude).
+- **`fixtures/`** — captured AX state snapshots used as offline test fixtures.
+- **`README.md`**, **`UGSOT.md`**, **`OVERALL_SUMMARY.md`** — documentation (owned by OpenCode).
+
+### Architecture
 
 ```
-          you / an agent
-                |
-            ./ugsot ...          bash front-end, ~700 lines, command dispatch
-           /          \
-   .ugsot_fast        AppleScript (osascript / System Events) fallback,
-   (Rust binary        used when the Rust helper finds nothing
-   built from
-   fastpick.rs)
-           \          /
-            macOS Accessibility (AX) tree of the Electron app
-                        |
-            (fallback only) screenshots + macOS Vision OCR (.ocr_bin)
+uGSOT Student.app (Electron, macOS)
+         ↓ AX (Accessibility) tree
+   ugsot (bash CLI, osascript)
+         ↓ stdout (AX element dump)
+   fastpick.rs (Rust) — fast element matching
+         ↓
+   tools/ugsot_state.py (Python) — state classification
+         ↓
+   tests/offline_check.sh — offline validation
+         ↓
+   fixtures/ — captured AX snapshots
 ```
 
-- `ugsot` — bash CLI: parse command → try Rust helper (`fast_try`) → fall back to
-  AppleScript → print result.
-- `fastpick.rs` — Rust helper; walks the AX tree, reads and presses nodes. Compiled
-  to `.ugsot_fast` (gitignored) by `./build.sh`.
-- `ocr.swift` → `.ocr_bin` — Vision OCR, fallback only, not the normal loop.
-- `build.sh` — builds both; pins `MacOSX15.4.sdk` because newer SDK `.tbd` stubs
-  break this linker.
-- `.gitignore` — must keep excluding `.ugsot_fast`, `.ocr_bin`, `session.json`.
+The app may be **mid-assessment at any time** (an attempt is currently open at 0/6). This means:
+- AX tree contents change unpredictably.
+- You must NEVER press anything.
+- `ugsot shot` (screenshot capture) is safe — it does not interact.
+- All other write commands are forbidden.
 
-**The fact that makes or breaks everything:** Electron only exposes its renderer
-(web) AX tree while the *app* element has `AXEnhancedUserInterface=true`. Setting it
-on the window errors; setting it when already true does nothing. The harness
-therefore **toggles it false → true** before every AX command (`ensure_ax` in
-`ugsot`, `ensure_enhanced` in `fastpick.rs`). Measured: collapsed tree ~137
-sidebar-only nodes; after the toggle 396 nodes, all 15 course buttons present. Never
-remove either call. `./ugsot focus` is the deterministic recovery — nobody restarts
-the app or re-enters an assessment to fix a collapsed tree.
+---
 
-Secondary: once Enhanced is on, the app element lists itself as its own child. The
-Rust walker keeps a visited set (`HashSet<usize>`) or it loops to ~11k nodes. Do not
-remove that either.
+## §2 — Repository Setup
 
-## 3. Environment
+```bash
+cd ~/scripts
+git clone https://github.com/chaudharyjayy/ugsot-harness.git ugsot-harness-<yourname>
+cd ugsot-harness-<yourname>
+git fetch origin && git switch -C <yourbranch> origin/buffy/live-harness
+cat AGENT_BRIEF.md
+```
 
-- macOS, app installed; terminal needs **Accessibility** permission (and Screen
-  Recording for `shot`).
-- Window at handoff: `(399,33) 1071x858` pt.
-- Rust (rustup) for `fastpick.rs`; Xcode Command Line Tools for `ocr.swift`.
-- The app can drift to the front on its own (AI Chat, Discord). `./ugsot focus`
-  brings it back.
+Where `<yourname>` is one of: `opencode`, `claude`, `freepi`.
+Where `<yourbranch>` is your lane branch (see table in §0).
 
-## 4. Command surface (the contract all lanes consume)
+**Branch discipline:**
+- Branch from `origin/buffy/live-harness` — never from `main`.
+- `main` is stale at `35f6e4c` — do NOT branch from it, do NOT commit to it.
+- Push only your own lane branch.
+- Never force-push.
+- Never merge another agent's branch — Jayesh approves all merges.
+- Base SHA: `origin/buffy/live-harness` @ `362d607`.
 
-Reading: `focus`, `read` (whole page text), `header` (status lines), `list [substr]`
-(pressable nodes **with indices**), `find <substr>`, `radios` (answer options),
-`options`, `editor`, `disp`/`desc`, `strip`, `results`.
+---
 
-Acting: `press <substr>`, `pressn <n> <substr>`, `pressexact <text>`, `click`,
-`clickn`, `nav <tab>`, `pick <1-4>`, `next`, `prev`, `goto`, `gotoname`, `start`,
-`code <file>`, `run`, `submitcode`, `finish`, `confirm`, `back`.
+## §3 — Collision Prevention (File Ownership)
 
-Utility: `shot [path]` (record/debug only).
+**No two agents own the same file. Ever.**
 
-Rust helper direct: `./.ugsot_fast <cmd> [--dry]`. It implements `press`, `pressn`,
-`pressexact` (line 657), `list` (684), `header` (696), plus `dump quiz options radios
-strip find pick next prev goto gotoname finish confirm back`.
+| File / Directory | Owner | All others |
+|------------------|-------|------------|
+| `README.md` | OpenCode | read-only |
+| `UGSOT.md` | OpenCode | read-only |
+| `OVERALL_SUMMARY.md` | OpenCode | read-only |
+| `notes/opencode-requests.md` | OpenCode | read-only |
+| `fastpick.rs` | Claude | read-only |
+| `tests/**` | Claude | read-only |
+| `tests/offline_check.sh` | Claude | read-only |
+| `notes/claude-requests.md` | Claude | read-only |
+| `tools/ugsot_state.py` | FreePi | read-only |
+| `tools/fixtures/**` | FreePi | read-only |
+| `notes/freepi-requests.md` | FreePi | read-only |
 
-**Verification rule, non-negotiable:** every press must be followed by `header` or
-`read`, and the view must actually change. A printed `pressed …` line is not proof —
-presses have succeeded while the screen stayed put.
+**If you need a change in someone else's file:**
+1. Write the exact proposed diff into your own `notes/<yourname>-requests.md`.
+2. Flag it in your final report.
+3. Do NOT apply it yourself.
 
-## 5. Measured facts — trust these over any document that disagrees
+**If someone needs a change in YOUR file:**
+1. Read their request from `notes/<theirname>-requests.md`.
+2. Evaluate it.
+3. Apply or reject it — you decide.
+4. Respond in your report.
 
-1. **`./ugsot editor` is empty on web (HTML/CSS) items.** CodeMirror keeps its text
-   in `AXStaticText`; the `AXTextArea` (desc "Editor content") stays empty. Verify a
-   web paste with `read`, or with the Results rubric. The python editor is a
-   different widget — unproven.
-2. **Submit → Results prints a rubric**, not just a score: 10 checks × 10 points,
-   each `n/10` plus a reason line (`nav must be in the 100px first column`). Submit
-   is free and repeatable; Finish is the one-way lock (`best submit before Finish
-   counts`).
-3. **Three item kinds**: `mcq` (stem in `read`; options only in `radios`), `web`
-   (Files panel `index.html` / `styles.css`, Live preview, Console, Reload), `code`
-   (python: keep `class Solution:`/`def` verbatim, no imports, plain `input()`).
-4. **Question numbering restarts per kind** — a 6-item attempt showed "QUESTION 1 OF
-   5". Never infer completion from the question number; use the `n / m` counter and
-   the item statuses.
-5. **Attempt flavours are scored independently**: post-class; in-class
-   `marked · after class` ("this after-class attempt is marked on its own — your
-   in-class score stays as it was"); `practice · not graded`. Entry buttons differ:
-   `Start after-class attempt` vs `Start Assessment` vs the Homework `start`.
-6. **`./ugsot code` focuses the editor with a hardcoded tap at (1060,378)** — tuned
-   for a ~1024x858 window. Geometry-dependent, so always verify the paste.
-7. **NBSP in labels**: `To do 12` contains U+00A0. A normal-space press misses the
-   fast path and the AppleScript fallback dies with
-   `syntax error: Expected end of line but found unknown token (-2741)`, because the
-   needle is spliced into the script unquoted. Shell workaround:
-   `pressn 1 "$(printf 'To\xc2\xa0do 12')"`.
-8. **Duplicate labels**: several `Start Assessment` buttons, two `My Courses` nodes.
-   `list` first, then `pressn` the index you meant.
-9. **Most subject-page nodes report `@(0,0) 0x0`** — coordinate taps are useless
-   there; AX presses only.
-10. **All nav tabs are disabled while an attempt is open** ("Exam in progress. Your
-    other tabs come back when you submit"). The Homework link still exists but can
-    only be inspected outside an attempt.
-11. **My Courses → course → Assessments → `To do` filter** is the working entry when
-    Homework is missing. Filter needs the NBSP press.
-12. Semester 1 only; other semesters are locked and must not be re-checked.
+---
 
-## 6. File ownership — the anti-collision rule
+## §4 — Lane B: Claude — Offline Test Harness + NBSP Fix
 
-| File / area | Owner | Everyone else |
-|---|---|---|
-| `ugsot` (bash front-end) | **Buffy** | propose a diff in your notes file, never edit |
-| `ASSESSMENT_LOGIC_CORES.md`, `PROMPT_FOR_OTHER_AGENT.md`, `OPENCODE_HANDOFF.md` | **Buffy** | read only |
-| `README.md`, `UGSOT.md`, `OVERALL_SUMMARY.md` | **OpenCode (A)** | read only |
-| `fastpick.rs`, `tests/**` | **Claude (B)** | read only |
-| `tools/**` | **FreePi (C)** | read only |
-| `notes/opencode.md` | OpenCode | — |
-| `notes/claude.md` | Claude | — |
-| `notes/freepi.md` | FreePi | — |
-| `PROMPT_FOR_OPENCODE.md`, `AGENT_BRIEF.md` | nobody edits | read only |
+> **Skip this section unless you are Claude.**
 
-Absolute rules:
+### Task B.1 — Fix the NBSP bug in `fastpick.rs`
 
-- One clone per agent, never shared:
+`fastpick.rs` fails to match AX elements whose titles or descriptions contain NBSP (U+00A0) because the Rust code does a byte-level comparison that treats NBSP as a different character than a regular space.
 
-  ```
-  OpenCode  /Users/Jayesh/scripts/ugsot-harness-opencode
-  Claude    /Users/Jayesh/scripts/ugsot-harness-claude
-  FreePi    /Users/Jayesh/scripts/ugsot-harness-freepi
-  ```
+**Required fix:**
+- Add an `normalize_nbsp()` function that replaces U+00A0 with U+0020 before any string comparison.
+- Apply it to all needle and haystack inputs before matching.
+- Add apostrophe safety: normalize U+2018, U+2019, U+201B to ASCII `'` before comparison.
+- This is a minimal, targeted fix. Do NOT refactor the entire matching engine.
 
-  Never edit, `git clean`, `stash` or commit in another agent's directory — and never
-  in `/Users/Jayesh/scripts/ugsot-harness`, which is Buffy's live copy.
-- **Branches:** `opencode/harness-docs` (A), `claude/harness-code` (B),
-  `freepi/state-tools` (C). All branch from `origin/buffy/live-harness` at
-  `362d607`. `main` is stale at `35f6e4c` — do not branch from it, do not merge into
-  it.
-- Stage only your own files. Never `.ugsot_fast`, `.ocr_bin`, `session.json`,
-  `__pycache__`, or `/tmp` notes.
-- No force-push. No self-merge. Never commit over another branch's unmerged work in a
-  file you share — you share no file, so this should never fire; if it does, stop and
-  tell Jayesh.
-- Need a change in someone else's file? Write the exact diff in
-  `notes/<you>.md` and flag it in your report. Do not implement it.
-- Read-only app access is allowed (`read`, `header`, `list`, `find`, `shot`). **Never
-  press, pick, start, finish, confirm, or type into the app** — Buffy is driving it
-  and may be mid-assessment. If one of your commands would press, use `--dry`.
-- `fastpick.rs` is frozen to Claude (Buffy will not touch it). If the build breaks,
-  Claude owns the fix; OpenCode documents current behaviour and marks anything it
-  cannot check as UNVERIFIED.
+### Task B.2 — Build the offline test suite (`tests/`)
 
-## 7. Lane A — OpenCode: make the documentation true
+Create a self-contained test suite that validates the harness without launching the app:
 
-**Goal:** after your branch merges, a stranger can read `README.md` and operate this
-harness without discovering a lie.
+- `tests/offline_check.sh` — main test runner.
+- Tests must work entirely offline (no app interaction, no network).
+- Tests validate `fastpick.rs` output against known-good fixtures in `fixtures/`.
+- Must exit 0 on success, non-zero on failure.
 
-1. Rebase: `git fetch origin && git rebase origin/buffy/live-harness` (362d607). If
-   you edited `ugsot`, drop it first: `git checkout -- ugsot`.
-2. `README.md` must contain: what the project is (§1), architecture (§2), setup,
-   permissions, the full command table (§4) **including** `pressn`, `pressexact`,
-   `list`, `header`, `find`, `radios`, `nav`, `clickn`, `shot`; the verification
-   rule; the standard loop as commands (`focus` → `list` → `pressn` → `header`/`read`
-   → repeat); and the AX toggle as the reason it works.
-3. Replace any stale "KNOWN LIMIT" text with measured behaviour: toggle false→true,
-   137 → 396 nodes, `focus` is the recovery, do **not** tell users to re-enter an
-   assessment.
-4. Cover the §5 facts your docs are missing — minimum: editor limitation (1), rubric
-   (2), three item kinds (3), per-kind numbering (4), attempt flavours (5), hardcoded
-   tap (6), NBSP (7). Use the exact wording; do not soften it.
-5. Delete any instruction telling an agent to screenshot or OCR for navigation.
-   `shot`/OCR is fallback only, and say why (geometry `0x0`, or the web editor).
-6. `UGSOT.md` and `OVERALL_SUMMARY.md`: same facts, no contradictions with
-   `README.md`. If two files disagree, `README.md` wins and the other is fixed.
-7. **Done when:** every command in `./ugsot` usage output appears in the table; every
-   §5 fact appears at least once; you can point at the command output proving each
-   claim, or mark it UNVERIFIED with the reason. Commit on `opencode/harness-docs`,
-   push, report.
+### Acceptance Criteria (Lane B)
 
-## 8. Lane B — Claude: make the matcher survive real labels
+| # | Criterion | Verification |
+|---|-----------|--------------|
+| B.1 | NBSP normalization applied in `fastpick.rs` | `grep -c 'normalize_nbsp' fastpick.rs` ≥ 3 |
+| B.2 | Apostrophe safety applied | `grep -c '2018\|2019\|201B' fastpick.rs` ≥ 1 |
+| B.3 | `tests/offline_check.sh` exists and is executable | `test -x tests/offline_check.sh` |
+| B.4 | Test suite runs offline without app | Run in sandbox: exit 0 |
+| B.5 | All existing fixtures validate | Run suite: 0 failures |
 
-**Goal:** an agent can press any label the app actually shows — NBSP and apostrophes
-included — without relying on the shell `printf` workaround.
+### Definition of Done (Lane B)
 
-1. Rebase onto `origin/buffy/live-harness` (362d607). You own `fastpick.rs`; Buffy is
-   not touching it while you work.
-2. Normalise **for matching only** (never for output): treat U+00A0 as a space,
-   collapse whitespace runs, otherwise match case-sensitively. Apply consistently
-   across `press`, `pressn`, `pressexact`, `list`, `find` so they agree on what
-   matches. Keep printed `title`/`desc` verbatim — the agent's decisions depend on
-   the raw text.
-3. Keep the visited-set walk, the `MAX_NODES`/`MAX_DEPTH` bounds, the
-   `AXEnhancedUserInterface` call, and `--dry` semantics (dry never presses).
-4. Add `tests/offline_check.sh` (+ fixtures) that runs **with the app closed**: usage
-   error when the needle is missing; `--dry` prints a DRY line and exits 0 on a
-   match; non-zero plus "not found" on a miss; NBSP needle and space needle match the
-   same input; no press path taken when `--dry` is set. One PASS/FAIL line per check,
-   non-zero exit on any FAIL.
-5. Build stays green: `./build.sh` (or the pinned `SDKROOT` rustc line) after every
-   Rust edit; `bash -n ugsot` must still pass untouched.
-6. Write `notes/claude.md` with: the exact `ugsot` diff that would quote the
-   AppleScript needle (the `-2741` bug, §5.7), and the node counts you measure. Do
-   not apply the `ugsot` diff.
-7. **Done when:** `./build.sh` green, `tests/offline_check.sh` green with the app
-   closed, NBSP matching demonstrated with `--dry` against a real label if the app is
-   available, notes written. Commit on `claude/harness-code`, push, report.
+- All acceptance criteria pass.
+- No file outside your ownership has been modified.
+- Branch `claude/harness-code` is pushed.
+- Final report posted in chat with your lane results.
 
-## 9. Lane C — FreePi: turn the page text into a model
+---
 
-**Goal:** anything that drives this app needs to know *what screen it is on* without
-re-parsing prose by hand. Build that layer, read-only.
+## §5 — Lane C: FreePi — Read-Only Inspector
 
-1. Rebase onto `origin/buffy/live-harness` (362d607). Create `tools/`; you own it.
-2. Write `tools/state.py` — standard library only, Python 3, no third-party packages,
-   no imports outside stdlib — that shells out to the read-only commands and prints
-   one JSON object describing the current screen:
+> **Skip this section unless you are FreePi.**
 
-   ```json
-   {"screen": "course-assessments|course-lectures|course-content|grid|attempt|rubric|unknown",
-    "attempt": {"kind": "in-class-after-class|post-class|practice|unknown",
-                "items_total": 6, "items_done": 0, "question": {"n": 1, "of": 5, "kind": "mcq"},
-                "item_kinds": {"mcq": 5, "web": 1}},
-    "options": [{"letter": "A", "text": "Float"}],
-    "rubric": [{"check": "nav must be in the 100px first column", "score": 0, "max": 10}],
-    "evidence": {"read_lines": 117, "radios": 4}}
-   ```
+### Task C.1 — Build `tools/ugsot_state.py`
 
-   It must classify from `read` + `radios` + `list` output only — no guessing, no
-   printing of anything it did not observe. Unknown is a valid, honest answer.
-3. `--verify` mode: assert invariants and exit non-zero on violation — e.g. an
-   attempt with `items_total > 0` must show either a question number or an item list;
-   a rubric's `max` values must sum to 100 when the score line says `/100`; MCQ
-   options must be lettered A–D contiguously.
-4. Fixtures: save real `read`/`radios`/`list` captures under `tools/fixtures/` (the
-   My Courses grid, a course assessment list, an MCQ attempt, a web item, a results
-   rubric) and parse those in tests so the tool is testable with the app closed.
-   Redact nothing structural; strip any personal names if present.
-5. Add `tools/selftest.sh` that runs `state.py` over every fixture and prints
-   PASS/FAIL per fixture, non-zero exit on failure.
-6. Document your schema in `tools/README.md`: field meanings, how each screen is
-   detected, and what is deliberately not modelled. Do not edit the root `README.md`
-   (that is Lane A's).
-7. **Done when:** `python3 tools/state.py` works against the live app read-only and
-   against fixtures; `tools/selftest.sh` green with the app closed; schema documented;
-   at least one live capture showing a correct classification, and any screen you
-   could not classify listed honestly as unknown with the reason. Commit on
-   `freepi/state-tools`, push, report.
+Create a Python 3 (stdlib-only) script that:
+- Reads AX state dump text from stdin or a file.
+- Parses element roles, titles, descriptions, and values.
+- Classifies the current screen state (e.g., `assessment_open`, `quiz_active`, `lecture_view`, `unknown`).
+- Outputs structured JSON with confidence scores.
 
-## 10. Merge protocol (all lanes)
+**Constraints:**
+- Python 3 standard library ONLY — no pip, no third-party packages.
+- Read-only: never presses, picks, focuses, starts, finishes, or confirms anything.
+- Handles malformed/incomplete AX dumps gracefully.
 
-1. Push your own branch only. Never `main`.
-2. Jayesh approves the merge; Buffy merges on his word. You never merge, not even
-   your own branch.
-3. After merge everyone re-syncs: `git fetch && git switch main && git pull`, then
-   `bash -n ugsot && ./ugsot header`. Empty header → `./ugsot focus` and check again
-   before concluding anything is broken.
-4. Merged milestones get tagged (`v0.2`, `v0.3`, …) so versions are recoverable.
+### Task C.2 — Create fixtures
 
-## 11. Reporting format
+Capture representative AX state snapshots into `tools/fixtures/`:
+- At least 3 distinct screen states.
+- Each fixture saved as a plain-text dump.
+- Include one edge case (e.g., empty tree, malformed lines).
 
-Lead with what you verified — command plus verbatim output. Then what you changed
-(paths). Then what is blocked, unverified, or needs Buffy/Jayesh. Never report a
-press, pick, score or file state you did not observe. If the app was mid-attempt and
-you could not test something, say so plainly and mark it UNVERIFIED rather than
-guessing.
+### Acceptance Criteria (Lane C)
+
+| # | Criterion | Verification |
+|---|-----------|--------------|
+| C.1 | `tools/ugsot_state.py` exists and is executable | `test -x tools/ugsot_state.py` |
+| C.2 | Stdlib only — no third-party imports | `grep -cE '^(import|from) (requests|numpy|pandas)' tools/ugsot_state.py` == 0 |
+| C.3 | Outputs valid JSON | Run on a fixture, pipe to `python3 -m json.tool` |
+| C.4 | At least 3 fixtures exist | `ls tools/fixtures/ | wc -l` ≥ 3 |
+| C.5 | Handles empty input gracefully | `echo "" | tools/ugsot_state.py` exits 0 |
+
+### Definition of Done (Lane C)
+
+- All acceptance criteria pass.
+- No file outside your ownership has been modified.
+- Branch `freepi/state-tools` is pushed.
+- Final report posted in chat with your lane results.
+
+---
+
+## §6 — Lane A: OpenCode — Documentation Parity
+
+> **Skip this section unless you are OpenCode.**
+
+### Task A.1 — Sync docs with implementation
+
+- `README.md` must accurately describe the current CLI commands and usage.
+- `UGSOT.md` must list all supported commands with correct flags.
+- `OVERALL_SUMMARY.md` must reflect the current architecture (including Claude's `fastpick.rs` and FreePi's `tools/ugsot_state.py`).
+
+### Task A.2 — Command coverage audit
+
+- Every command that `ugsot` accepts must be documented.
+- Every documented command must actually exist in the CLI.
+- Flag any discrepancies in `notes/opencode-requests.md` if a fix is needed in another agent's file.
+
+### Acceptance Criteria (Lane A)
+
+| # | Criterion | Verification |
+|---|-----------|--------------|
+| A.1 | Every `ugsot` command documented | Manual audit: 100% coverage |
+| A.2 | Every documented command exists | Manual audit: 0 phantom commands |
+| A.3 | `OVERALL_SUMMARY.md` mentions both `fastpick.rs` and `tools/ugsot_state.py` | `grep -c 'fastpick\|ugsot_state' OVERALL_SUMMARY.md` ≥ 2 |
+
+### Definition of Done (Lane A)
+
+- All acceptance criteria pass.
+- No file outside your ownership has been modified.
+- Branch `opencode/harness-docs` is pushed.
+- Final report posted in chat with your lane results.
+
+---
+
+## §7 — Reporting Format
+
+When you finish, post a report in chat with:
+
+```
+## Report — <agent-name>
+
+### Lane Status
+- Branch: <branch-name> @ <sha>
+- Files modified: <list>
+- Acceptance criteria: <n>/<total> passed
+
+### Results
+<summary of what you did and what you found>
+
+### Cross-lane requests
+<list any requests for changes in other agents' files, or "none">
+
+### Blockers
+<anything preventing you from completing your lane, or "none">
+```
+
+---
+
+## §8 — Measured Facts (trust these over any document)
+
+- Electron window: ~1071×858 @ (399,33), bundle ID `com.ugsot.student`.
+- AX tree may contain NBSP (U+00A0) in titles/descriptions — this breaks naive string matching in `fastpick.rs`.
+- The app is currently mid-assessment (attempt open at 0/6) — AX tree contents are volatile.
+- `fastpick.rs` currently has a known NBSP normalization bug (Lane B is fixing it).
+- `tools/ugsot_state.py` does not yet exist (Lane C is building it).
+- `tests/` directory does not yet exist (Lane B is building it).
+- Branch base: `origin/buffy/live-harness` @ `362d607`.
+- `main` is stale at `35f6e4c` — never branch from or commit to it.
+
+---
+
+*End of AGENT_BRIEF — identical for all three agents.*
