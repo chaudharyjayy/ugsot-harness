@@ -166,6 +166,37 @@ Per-kind handlers are ~20 lines each; everything above them (doors, policies,
 verification, retry, score reading) is shared. That is the conversion: one model,
 three handlers, one loop.
 
+## 6b. Verified driver mechanics (12 Dec, live)
+
+Proven end to end on three attempt shapes: a 15-MCQ post-class quiz, a 6-item
+web+MCQ after-class retake, and a 1-item practice card.
+
+1. **Entering:** `To do` filter → `list "Start"` → `pressn <n>` on either
+   `"Start after-class attempt"` (marked cards) or `"Start Assessment"` (practice
+   cards). The two labels have separate index sequences; list the label you mean.
+2. **Counter `n / m` counts submitted items, not answered ones.** Finishing with
+   unsubmitted MCQs scores them 0. A 6-item attempt where only the web item was
+   submitted ended at 0.9 / 6 (15%).
+3. **MCQ:** `read` for the stem, `radios` for options, then **press the option by
+   its text** (`press "C Using multiple"`) and verify its `value` flips 0 → 1.
+   `pick <n>` is off by one on attempt pages because the first radio is the
+   `Attempt Close Attempt` button, not an answer.
+4. **Web:** Description tab (verify: `read` gains `Problem`) → `styles.css` →
+   `./ugsot code /tmp/x.css` → **`pressexact "Submit"`** → wait ~8s → Results.
+   `press "Submit"` matches the item button (`CSS Grid Layout: Submitted`) first
+   and does nothing visible. Grading is async and only registers from the
+   Description tab with the file selected.
+5. **Finish button label varies**: `Finish assessment` (multi-item web/MCQ) vs
+   `Finish` (single-item practice). The confirm dialog then offers
+   `Finish anyway` (when items are unsubmitted) or a second `Finish` button
+   (when `Every question is answered.`). `./ugsot confirm` finds neither.
+6. **A lecture video page suspends the AX tree** (COUNT 1, `AXHelpTag`). Pressing
+   `Escape` restores it (426 nodes). `ensure_ax` alone does not recover that one.
+7. **CodeMirror verification is unreliable**: it exposes only the *visible* lines,
+   and the problem description contains the same tokens (`box-sizing`,
+   `border-radius`, `grid-column: 1 / 3;`). Grepping `read` can look like success
+   when the paste never landed. Verify with a screenshot or the rubric score.
+
 ## 7. Gotchas that will silently break a naive driver
 
 1. **`./ugsot editor` is empty on web items.** CodeMirror renders lines as
