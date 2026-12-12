@@ -1,0 +1,599 @@
+// fastpick.rs — fast native AX helper for the ugsot harness.
+// Replaces per-command `osascript` spawns (slow, ~0.5s+ each) with one
+// process that walks the app's AX tree via AXUIElement FFI directly.
+//
+// Build:  rustc -O -o .ugsot_fast fastpick.rs
+//         (links ApplicationServices + CoreFoundation via #[link] below)
+//
+// Commands (mirror the bash harness output where practical):
+//   dump [max]              COUNT n, then: role @(x,y) WxH |title|desc|value
+//   quiz                    AXStaticText values, one per line
+//   options                 RADIO @(x,y) title='[t]' desc='[d]' value='v'
+//   radios                  RADIO @(x,y) title='t' value='v'
+//   strip                   Q<n> submitted|not-attempted   (strip circles)
+//   find <substr>           buttons/static matching substr (read-only)
+//   pick <n> [--dry]        AXPress nth AXRadioButton (1-based)
+//   next|prev [--dry]       AXPress Next/Previous question button
+//   goto <n> [--dry]        AXPress nth strip circle (desc suffix match)
+//   gotoname <substr> [--dry]  AXPress first strip circle whose desc contains substr
+//   finish [--dry]          AXPress 'Finish assessment' button
+//   confirm [--dry]         AXPress exact 'Finish' first, else button containing 'Confirm'
+//   back [--dry]            AXPress button with exact title/desc 'Back'
+//   --dry / dry-run anywhere after the command = print target, do NOT press.
+//
+// Safety: read-only commands (dump/quiz/options/radios/strip/find) never press.
+// Press commands require an explicit target match; --dry prints coords only.
+// AX trust: if the terminal lacks Accessibility permission, AX calls return
+// error -25211 and this tool says so instead of printing empty results.
+
+use std::collections::VecDeque;
+use std::ffi::CString;
+use std::os::raw::{c_char, c_void, c_longlong};
+use std::process::Command;
+
+type CFTypeRef = *const c_void;
+type CFStringRef = *const c_void;
+type CFArrayRef = *const c_void;
+type CFAllocatorRef = *const c_void;
+type AXUIElementRef = *const c_void;
+
+const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+const AX_SUCCESS: i32 = 0;
+const MAX_NODES: usize = 20000;
+const MAX_DEPTH: usize = 60;
+
+#[link(name = "ApplicationServices", kind = "framework")]
+extern "C" {
+    fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
+    fn AXUIElementCopyAttributeValue(
+        el: AXUIElementRef,
+        attr: CFStringRef,
+        value: *mut CFTypeRef,
+    ) -> i32;
+    fn AXUIElementPerformAction(el: AXUIElementRef, action: CFStringRef) -> i32;
+    fn AXValueGetValue(value: CFTypeRef, ty: i32, out: *mut c_void) -> i32;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    fn CFStringCreateWithCString(
+        alloc: CFAllocatorRef,
+        cstr: *const c_char,
+        encoding: u32,
+    ) -> CFStringRef;
+    fn CFStringGetCString(
+        s: CFStringRef,
+        buf: *mut c_char,
+        max_size: isize,
+        encoding: u32,
+    ) -> u8;
+    fn CFGetTypeID(v: CFTypeRef) -> usize;
+    fn CFStringGetTypeID() -> usize;
+    fn CFBooleanGetTypeID() -> usize;
+    fn CFNumberGetTypeID() -> usize;
+    fn CFArrayGetCount(a: CFArrayRef) -> isize;
+    fn CFArrayGetValueAtIndex(a: CFArrayRef, idx: isize) -> CFTypeRef;
+    fn CFNumberGetValue(num: CFTypeRef, ty: i32, out: *mut c_void) -> u8;
+    fn CFRetain(v: CFTypeRef) -> CFTypeRef;
+    fn CFRelease(v: CFTypeRef);
+    static kCFBooleanTrue: CFTypeRef;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CGPointF {
+    x: f64,
+    y: f64,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CGSizeF {
+    w: f64,
+    h: f64,
+}
+
+fn cf_str(s: &str) -> CFStringRef {
+    let c = CString::new(s).unwrap_or_else(|_| CString::new("").unwrap());
+    unsafe { CFStringCreateWithCString(std::ptr::null(), c.as_ptr(), K_CF_STRING_ENCODING_UTF8) }
+}
+
+fn cf_to_string(v: CFTypeRef) -> String {
+    if v.is_null() {
+        return String::new();
+    }
+    unsafe {
+        let tid = CFGetTypeID(v);
+        if tid == CFStringGetTypeID() {
+            let mut buf = vec![0u8; 8192];
+            let ok = CFStringGetCString(
+                v,
+                buf.as_mut_ptr() as *mut c_char,
+                buf.len() as isize,
+                K_CF_STRING_ENCODING_UTF8,
+            );
+            if ok != 0 {
+                let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+                return String::from_utf8_lossy(&buf[..end]).into_owned();
+            }
+            String::new()
+        } else if tid == CFBooleanGetTypeID() {
+            if v == kCFBooleanTrue {
+                "1".to_string()
+            } else {
+                "0".to_string()
+            }
+        } else if tid == CFNumberGetTypeID() {
+            // kCFNumberLongLongType = 11
+            let mut out: c_longlong = 0;
+            if CFNumberGetValue(v, 11, &mut out as *mut _ as *mut c_void) != 0 {
+                out.to_string()
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        }
+    }
+}
+
+fn copy_attr(el: AXUIElementRef, name: &str) -> (i32, CFTypeRef) {
+    let attr = cf_str(name);
+    let mut val: CFTypeRef = std::ptr::null();
+    let err = unsafe { AXUIElementCopyAttributeValue(el, attr, &mut val) };
+    unsafe { CFRelease(attr) };
+    (err, val)
+}
+
+fn str_attr(el: AXUIElementRef, name: &str) -> String {
+    let (err, v) = copy_attr(el, name);
+    if err != AX_SUCCESS || v.is_null() {
+        return String::new();
+    }
+    let s = cf_to_string(v);
+    unsafe { CFRelease(v) };
+    s
+}
+
+fn point_attr(el: AXUIElementRef, name: &str) -> (f64, f64) {
+    let (err, v) = copy_attr(el, name);
+    if err != AX_SUCCESS || v.is_null() {
+        return (0.0, 0.0);
+    }
+    let mut p = CGPointF::default();
+    // kAXValueCGPointType = 1, kAXValueCGSizeType = 2
+    let ok = unsafe { AXValueGetValue(v, 1, &mut p as *mut _ as *mut c_void) };
+    unsafe { CFRelease(v) };
+    if ok == AX_SUCCESS {
+        (p.x, p.y)
+    } else {
+        (0.0, 0.0)
+    }
+}
+
+fn size_attr(el: AXUIElementRef, name: &str) -> (f64, f64) {
+    let (err, v) = copy_attr(el, name);
+    if err != AX_SUCCESS || v.is_null() {
+        return (0.0, 0.0);
+    }
+    let mut s = CGSizeF::default();
+    let ok = unsafe { AXValueGetValue(v, 2, &mut s as *mut _ as *mut c_void) };
+    unsafe { CFRelease(v) };
+    if ok == AX_SUCCESS {
+        (s.w, s.h)
+    } else {
+        (0.0, 0.0)
+    }
+}
+
+#[derive(Clone)]
+struct Node {
+    el: AXUIElementRef,
+    role: String,
+    title: String,
+    desc: String,
+    value: String,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+fn children_of(el: AXUIElementRef) -> Vec<AXUIElementRef> {
+    let (err, v) = copy_attr(el, "AXChildren");
+    if err != AX_SUCCESS || v.is_null() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    unsafe {
+        let n = CFArrayGetCount(v as CFArrayRef);
+        for i in 0..n {
+            let child = CFArrayGetValueAtIndex(v as CFArrayRef, i);
+            if !child.is_null() {
+                let retained = CFRetain(child);
+                out.push(retained as AXUIElementRef);
+            }
+        }
+        CFRelease(v);
+    }
+    out
+}
+
+fn walk(root: AXUIElementRef) -> Vec<Node> {
+    let mut nodes: Vec<Node> = Vec::new();
+    let mut stack: VecDeque<(AXUIElementRef, usize)> = VecDeque::new();
+    stack.push_back((root, 0));
+    while let Some((el, depth)) = stack.pop_front() {
+        if nodes.len() >= MAX_NODES {
+            break;
+        }
+        let role = str_attr(el, "AXRole");
+        let title = str_attr(el, "AXTitle");
+        let desc = str_attr(el, "AXDescription");
+        let value = str_attr(el, "AXValue");
+        let (x, y) = point_attr(el, "AXPosition");
+        let (w, h) = size_attr(el, "AXSize");
+        nodes.push(Node {
+            el,
+            role,
+            title,
+            desc,
+            value,
+            x,
+            y,
+            w,
+            h,
+        });
+        if depth < MAX_DEPTH {
+            let kids = children_of(el);
+            // push in reverse so pop_front... we use a queue for BFS order;
+            // for radio/strip indexing what matters is stable document order,
+            // and BFS over this tree matches Entire Contents order closely
+            // enough for index-based commands the same way the bash loop
+            // (which also walks Entire Contents) behaves in practice.
+            // To keep DFS pre-order (true document order), use a stack:
+            // handled below by reversing into a VecDeque front-push.
+            let mut rev: Vec<AXUIElementRef> = kids.into_iter().collect();
+            rev.reverse();
+            for k in rev {
+                stack.push_front((k, depth + 1));
+            }
+        }
+    }
+    nodes
+}
+
+fn press(el: AXUIElementRef) -> i32 {
+    let act = cf_str("AXPress");
+    let err = unsafe { AXUIElementPerformAction(el, act) };
+    unsafe { CFRelease(act) };
+    err
+}
+
+fn find_pid() -> Option<i32> {
+    if let Ok(s) = std::env::var("UGSOT_PID") {
+        if let Ok(p) = s.trim().parse::<i32>() {
+            return Some(p);
+        }
+    }
+    let out = Command::new("/usr/bin/pgrep")
+        .args(["-f", "/Applications/uGSOT Student.app/Contents/MacOS/uGSOT Student"])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    // The main binary line ends exactly with the app path; helpers/agent
+    // lines are longer. pgrep -f only gives pids, so accept the smallest
+    // pid whose cmdline matches exactly via ps.
+    let mut best: Option<i32> = None;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if let Ok(pid) = t.parse::<i32>() {
+            if let Ok(ps) = Command::new("/bin/ps")
+                .args(["-o", "command=", "-p", &pid.to_string()])
+                .output()
+            {
+                let cmd = String::from_utf8_lossy(&ps.stdout).trim().to_string();
+                if cmd == "/Applications/uGSOT Student.app/Contents/MacOS/uGSOT Student" {
+                    best = Some(pid);
+                    break;
+                }
+            }
+            if best.is_none() {
+                best = Some(pid);
+            }
+        }
+    }
+    best
+}
+
+fn is_strip_circle(n: &Node) -> bool {
+    n.role == "AXButton"
+        && (n.desc.ends_with(": Not attempted") || n.desc.ends_with(": Submitted"))
+}
+
+fn center(n: &Node) -> (i64, i64) {
+    ((n.x + n.w / 2.0) as i64, (n.y + n.h / 2.0) as i64)
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        eprintln!("usage: .ugsot_fast dump|quiz|options|radios|strip|find <s>|pick <n> [--dry]|next|prev|goto <n>|gotoname <s>|finish|confirm|back [--dry]");
+        std::process::exit(2);
+    }
+    let dry = args.iter().any(|a| a == "--dry" || a == "dry-run" || a == "-n");
+    let cmd = args[0].as_str();
+    let rest: Vec<&String> = args.iter().filter(|a| !(*a == "--dry" || *a == "dry-run" || *a == "-n")).collect();
+    let arg1: Option<&String> = rest.get(1).map(|v| &**v);
+
+    let pid = match find_pid() {
+        Some(p) => p,
+        None => {
+            eprintln!("uGSOT Student process not found");
+            std::process::exit(1);
+        }
+    };
+    let app = unsafe { AXUIElementCreateApplication(pid) };
+    if app.is_null() {
+        eprintln!("AXUIElementCreateApplication returned null (pid={})", pid);
+        std::process::exit(1);
+    }
+
+    // Window: AXWindows[0] of the app element; fall back to app element.
+    let win_el: AXUIElementRef = {
+        let (err, v) = copy_attr(app, "AXWindows");
+        let mut w: AXUIElementRef = app;
+        if err == AX_SUCCESS && !v.is_null() {
+            unsafe {
+                if CFArrayGetCount(v as CFArrayRef) > 0 {
+                    let first = CFArrayGetValueAtIndex(v as CFArrayRef, 0);
+                    if !first.is_null() {
+                        w = CFRetain(first) as AXUIElementRef;
+                    }
+                }
+                CFRelease(v);
+            }
+        }
+        w
+    };
+
+    let nodes = walk(win_el);
+
+    // AX trust / empty-tree diagnostic on any command.
+    if nodes.len() <= 1 {
+        eprintln!(
+            "WARNING: AX tree has {} node(s) — renderer AX may be collapsed, or Accessibility permission is missing (AXError -25211 = not trusted).",
+            nodes.len()
+        );
+    }
+
+    let do_press = |n: &Node, label: &str| -> ! {
+        let (cx, cy) = center(n);
+        if dry {
+            println!(
+                "DRY would press {} {} @({},{}) role={} title='{}' desc='{}'",
+                label, n.role, cx, cy, n.role, n.title, n.desc
+            );
+            std::process::exit(0);
+        }
+        let err = press(n.el);
+        if err == AX_SUCCESS {
+            println!("pressed {} @({},{})", label, cx, cy);
+        } else {
+            println!("AXPress failed err={} for {} @({},{})", err, label, cx, cy);
+            std::process::exit(1);
+        }
+        std::process::exit(0);
+    };
+
+    match cmd {
+        "dump" => {
+            let max: usize = arg1
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(MAX_NODES);
+            println!("COUNT {}", nodes.len());
+            for n in nodes.iter().take(max) {
+                println!(
+                    "{} @({},{}) {}x{} |{}|{}|{}|",
+                    n.role,
+                    n.x as i64,
+                    n.y as i64,
+                    n.w as i64,
+                    n.h as i64,
+                    n.title,
+                    n.desc,
+                    n.value
+                );
+            }
+        }
+        "quiz" => {
+            for n in &nodes {
+                if n.role == "AXStaticText" && !n.value.is_empty() {
+                    println!("{}", n.value);
+                }
+            }
+        }
+        "options" => {
+            for n in &nodes {
+                if n.role == "AXRadioButton" {
+                    println!(
+                        "RADIO @({},{}) title='[{}]' desc='[{}]' value='{}'",
+                        n.x as i64, n.y as i64, n.title, n.desc, n.value
+                    );
+                }
+            }
+        }
+        "radios" => {
+            for n in &nodes {
+                if n.role == "AXRadioButton" {
+                    println!(
+                        "RADIO @({},{}) title='{}' value='{}'",
+                        n.x as i64, n.y as i64, n.title, n.value
+                    );
+                }
+            }
+        }
+        "strip" => {
+            let mut idx = 0;
+            for n in &nodes {
+                if is_strip_circle(n) {
+                    idx += 1;
+                    let st = if n.desc.ends_with(": Submitted") {
+                        "submitted"
+                    } else {
+                        "not-attempted"
+                    };
+                    println!("Q{} {}", idx, st);
+                }
+            }
+        }
+        "find" => {
+            let needle = arg1.map(|s| s.as_str()).unwrap_or("");
+            if needle.is_empty() {
+                eprintln!("usage: .ugsot_fast find <substr>");
+                std::process::exit(2);
+            }
+            for n in &nodes {
+                if n.title.contains(needle)
+                    || n.desc.contains(needle)
+                    || n.value.contains(needle)
+                {
+                    let (cx, cy) = center(n);
+                    println!(
+                        "{} @({},{}) center=({},{}) title='{}' desc='{}' value='{}'",
+                        n.role, n.x as i64, n.y as i64, cx, cy, n.title, n.desc, n.value
+                    );
+                }
+            }
+        }
+        "pick" => {
+            let target: usize = match arg1.and_then(|s| s.parse::<usize>().ok()) {
+                Some(v) if (1..=8).contains(&v) => v,
+                _ => {
+                    eprintln!("usage: .ugsot_fast pick <1-4> [--dry]");
+                    std::process::exit(2);
+                }
+            };
+            let mut idx = 0usize;
+            let mut found: Option<&Node> = None;
+            for n in &nodes {
+                if n.role == "AXRadioButton" {
+                    idx += 1;
+                    if idx == target {
+                        found = Some(n);
+                        break;
+                    }
+                }
+            }
+            match found {
+                Some(n) => {
+                    let (cx, cy) = center(n);
+                    if dry {
+                        println!(
+                            "DRY would pick radio {} @({},{}) title='{}' desc='{}' value='{}'",
+                            target, cx, cy, n.title, n.desc, n.value
+                        );
+                    } else {
+                        let err = press(n.el);
+                        if err == AX_SUCCESS {
+                            println!("picked radio @({},{})", cx, cy);
+                        } else {
+                            println!("radio {} AXPress failed err={}", target, err);
+                            std::process::exit(1);
+                        }
+                    }
+                }
+                None => println!("radio {} not found", target),
+            }
+        }
+        "next" | "prev" => {
+            let needle = if cmd == "next" {
+                "Next question"
+            } else {
+                "Previous question"
+            };
+            match nodes.iter().find(|n| {
+                n.role == "AXButton"
+                    && (n.title.contains(needle) || n.desc.contains(needle))
+            }) {
+                Some(n) => do_press(n, needle),
+                None => println!("no {} button found", cmd),
+            }
+        }
+        "goto" => {
+            let target: usize = match arg1.and_then(|s| s.parse::<usize>().ok()) {
+                Some(v) if v >= 1 => v,
+                _ => {
+                    eprintln!("usage: .ugsot_fast goto <n> [--dry]");
+                    std::process::exit(2);
+                }
+            };
+            let mut idx = 0usize;
+            let mut found: Option<&Node> = None;
+            for n in &nodes {
+                if is_strip_circle(n) {
+                    idx += 1;
+                    if idx == target {
+                        found = Some(n);
+                        break;
+                    }
+                }
+            }
+            match found {
+                Some(n) => do_press(n, &format!("circle Q{}", target)),
+                None => println!("circle {} not found (count={})", target, idx),
+            }
+        }
+        "gotoname" => {
+            let needle = arg1.map(|s| s.as_str()).unwrap_or("");
+            if needle.is_empty() {
+                eprintln!("usage: .ugsot_fast gotoname <substr> [--dry]");
+                std::process::exit(2);
+            }
+            match nodes.iter().find(|n| n.role == "AXButton" && n.desc.contains(needle)) {
+                Some(n) => do_press(n, &format!("gotoname '{}'", needle)),
+                None => println!("circle containing '{}' not found", needle),
+            }
+        }
+        "finish" => {
+            match nodes.iter().find(|n| {
+                n.role == "AXButton"
+                    && (n.title.contains("Finish assessment")
+                        || n.desc.contains("Finish assessment"))
+            }) {
+                Some(n) => do_press(n, "Finish assessment"),
+                None => println!("no Finish assessment button found"),
+            }
+        }
+        "confirm" => {
+            // Exact 'Finish' first (dialog button), then any 'Confirm'.
+            // 'Finish assessment' matches neither, so this cannot finish
+            // the whole assessment from the wrong screen.
+            let exact = nodes
+                .iter()
+                .find(|n| n.role == "AXButton" && (n.title == "Finish" || n.desc == "Finish"));
+            let conf = nodes.iter().find(|n| {
+                n.role == "AXButton" && (n.title.contains("Confirm") || n.desc.contains("Confirm"))
+            });
+            match exact.or(conf) {
+                Some(n) => do_press(n, "Confirm/Finish"),
+                None => println!("no Confirm button found"),
+            }
+        }
+        "back" => {
+            let exact = nodes
+                .iter()
+                .find(|n| n.role == "AXButton" && (n.title == "Back" || n.desc == "Back"));
+            match exact {
+                Some(n) => do_press(n, "Back"),
+                None => println!("no Back button found"),
+            }
+        }
+        _ => {
+            eprintln!("unknown command '{}'", cmd);
+            std::process::exit(2);
+        }
+    }
+}
