@@ -3,6 +3,10 @@
 Version 2 (12 Dec 2026): **CLI/AX only. No screenshots in the normal loop.**
 If you are on version 1 (the screenshot + OCR loop), do Part A first.
 
+One documented exception: verifying that code actually landed in the coding
+editor (Part D). `read`/`quiz` only print AXStaticText, never the editor's
+AXTextArea, so that one check may still need a screenshot + OCR.
+
 ```text
 You are taking over a macOS automation task that is driven entirely through a
 shell harness. Work in batched terminal calls. Never guess UI state — read it.
@@ -114,6 +118,52 @@ else. Do not narrate a plan you have not confirmed against the app.
 Do not commit or push in this repo. Do not merge main. Pull only.
 ```
 
+PART D — IF YOU ARE SOLVING FROM HOMEWORK (not My Courses)
+
+The assessment flow is the same; only the entry point differs. Homework is a
+list of cards, not a course tree.
+
+Start the TOPMOST card only:
+  ./ugsot focus ; ./ugsot back          # `back` first if a results screen is up
+  ./ugsot start                          # presses Start -> / Continue -> on the top card
+  verify: read shows the assessment title, "QUESTION 1 OF N", a done-count
+
+The `start` command AX-presses first and only falls back to a CG click at an
+OCR-located "Start", so it is not geometry-dependent in the normal case.
+
+Coding questions — the one part that still touches pixels:
+  1. ./ugsot read                      # read the WHOLE statement first: description,
+                                       # examples, constraints. Do not skim.
+  2. Decide the template:
+       - plain stdin task  -> plain `input()` program
+       - pre-filled `class Solution:` / `def ...` -> keep those lines VERBATIM and
+         fill ONLY the body. No drivers, no __main__, no stdin parsing.
+     NO `import` statements. Beginner-explainable Python only.
+  3. Write /tmp/sol_<n>.py and test it LOCALLY with python3 against every example
+     plus boundaries before pasting anything.
+  4. ./ugsot code /tmp/sol_<n>.py
+     WARNING: `code` focuses the editor with a HARDCODED screen tap at (1060,378),
+     tuned for a ~1024x858 window at x~446. If the window was moved or resized
+     (it is 1071x858 at x=399 here), the tap can miss and the paste goes nowhere.
+     So always verify the paste — step 5.
+  5. Verify the paste, and know the limits:
+       ./ugsot editor | head -5         # prints the AXTextArea value
+     If that prints "no editor found", the tree is asleep: ./ugsot focus, retry.
+     If it still fails, ONLY THEN fall back to a screenshot + OCR of the editor:
+       screencapture -x -R<wx>,<wy>,<ww>,<wh> /tmp/x.png ; ./.ocr_bin /tmp/x.png
+     (get geometry from: ./ugsot focus). Never trust a paste you have not seen.
+  6. ./ugsot run                        # visible samples only
+  7. ./ugsot submitcode                 # samples + hidden tests = the real submit
+  8. Report the ACTUAL count ("10/10 tests passed"), never just "passed".
+     Below 10/10: change ONE hypothesis, re-paste, re-run, re-submit. Best submit
+     before Finish counts, so resubmitting is safe.
+
+Quiz questions: ./ugsot read then ./ugsot radios, decide, ./ugsot pick <1-4>
+(A=1 B=2 C=3 D=4), ./ugsot next, verify the question number advanced.
+
+Finishing: ./ugsot finish ; ./ugsot confirm ; read the "Score · x of N" line.
+Then ./ugsot back and ./ugsot start the next top card — unless told to stop.
+
 ## Short version (small context window)
 
 ```text
@@ -122,8 +172,12 @@ Verify: bash -n ugsot; ./ugsot focus; ./ugsot list "Open course" | wc -l  (expec
 No screenshots. Read with ./ugsot read/header, act with pressn/focus, then re-read —
 a printed "pressed" is not proof. Quiz options come from ./ugsot radios, not read.
 My Courses: list "Open course" -> pressn <i> -> list "Start Assessment" -> pressn <n>.
-Per question: read | grep -A5 QUESTION -> radios -> pick <1-4> -> next -> verify next
-question number. Last one: finish, confirm, read the score. Semester 1 only.
+Homework: ./ugsot back (if on results) -> ./ugsot start (top card only).
+Per question: read -> radios -> pick <1-4> -> next -> verify next question number.
+Coding: read whole statement, keep class/def template verbatim, no imports, plain
+input(), test locally, ./ugsot code, then VERIFY the paste (./ugsot editor; screenshot
+only as last resort), ./ugsot run, ./ugsot submitcode, report the real n/10.
+Last one: finish, confirm, read the score. Semester 1 only.
 Collapsed AX tree (~137 nodes)? ./ugsot focus again, do not restart the app.
 Pull only. No commits, no merges.
 ```
