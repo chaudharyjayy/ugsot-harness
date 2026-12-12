@@ -1,0 +1,87 @@
+Exam in progress. Your other tabs come back when you submit.
+Dashboard
+My Courses
+Homework
+AI Chat
+My Library
+Class Calendar
+Attendance
+My Exams
+Coding Lab
+IDE
+upStart Labs
+ICPC Accelerator
+Open Source
+Leaderboard
+Notice
+9+
+Messages
+Mentor
+Office hours
+Leave
+QRS
+Badges
+Arena
+Events
+Fee Details
+Hostel Booking
+My Documents
+What's new
+Support
+Profile
+Settings
+After class · Structuring Content the Way the Web Expects
+AFTER CLASS
+50:59:36
+ASSESSMENT
+ · 
+7
+0
+/
+7
+WEB DEV
+QUIZ
+This after-class attempt is 
+marked on its own
+ — your in-class score stays as it was. Your result shows once you finish.
+Wildlife Safari
+Web Dev · 100 pts
+Problem
+Create a complete HTML5 webpage. Your webpage should satisfy the following requirements:
+Requirements
+Use one 
+title tag
+ and set the page title to Wildlife Safari.
+Use one 
+heading level 1
+ tag to display: Wildlife Safari
+Add one 
+image element
+ with the following attributes:
+Source: 
+safari.jpg
+Alternative text for the image: Wildlife Safari
+Width of the image : 
+450
+Use one 
+heading level 2
+ tag to display: Popular Animals
+Create one unordered list containing the following list items:
+Tiger
+Elephant
+Deer
+Peacock
+Add one 
+hyperlink
+ with the text: Book Your Safari
+Set the 
+hyperlink destination
+ to: 
+https://www.wildlifesafari.com
+Saves automatically · 
+Submit as often as you like until you press Finish — your best Submit before Finish counts.
+ · Tab switches and fullscreen exits are recorded.
+Live preview
+// code here...
+Console
+No messages

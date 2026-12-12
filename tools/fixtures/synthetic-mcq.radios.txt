@@ -1,0 +1,4 @@
+RADIO @(500,300) title='A' value='<section>'
+RADIO @(500,340) title='B' value='<div>'
+RADIO @(500,380) title='C' value='<group>'
+RADIO @(500,420) title='D' value='<span>'

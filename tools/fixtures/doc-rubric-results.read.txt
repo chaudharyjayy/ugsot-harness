@@ -1,0 +1,14 @@
+Web Dev · 100 pts · best 0/100
+Not passed
+Score: 0 / 100 (0%)
+SIMILARITY VS EXPECTED SOLUTION  CODE 0%
+CSS is written in the external styles.css ... and .container uses display: grid
+0 / 10
+Write CSS only in styles.css - internal CSS (<style> tag) is not allowed
+.container has grid-template-columns: 100px 1fr
+0 / 10
+.container must be a grid
+...
+All the CSS is written in styles.css (compared with the reference styles.css)
+0 / 10
+threshold 60% vs reference solution (styles.css)
