@@ -340,3 +340,77 @@ fn test_grid_page_node_count() {
     let mock_node_count = 395;
     assert!((394..=396).contains(&mock_node_count));
 }
+
+// Exercise the production selectors directly. Empty AX handles are safe here
+// because these functions only inspect fields captured during the walk.
+#[allow(dead_code)]
+mod web_flow {
+    include!("../fastpick.rs");
+
+    fn button(description: &str) -> Node {
+        Node {
+            el: std::ptr::null(),
+            role: "AXButton".into(),
+            desc: description.into(),
+            title: String::new(),
+            value: String::new(),
+            x: 0.0, y: 0.0, w: 0.0, h: 0.0,
+            real_x: 0.0, real_y: 0.0, real_w: 0.0, real_h: 0.0,
+        }
+    }
+
+    #[test]
+    fn todo_accepts_live_counts_and_rejects_partial_matches() {
+        for label in ["To do", "To do 0", "To\u{a0}do 123"] {
+            assert!(todo_label(label));
+        }
+        for label in ["To do -1", "To do later", "To do 4 more", "All 24"] {
+            assert!(!todo_label(label));
+        }
+    }
+
+    #[test]
+    fn course_must_be_unique_and_exact() {
+        let mut nodes = vec![button("Open course: Web Lab")];
+        let target = Some("Open course: Web");
+        assert!(matches!(navigation_target(&nodes, target), Ok(None)));
+        nodes.push(button("Open course: Web"));
+        assert!(matches!(navigation_target(&nodes, target), Ok(Some(_))));
+        nodes.push(button("Open course: Web"));
+        assert!(matches!(navigation_target(&nodes, target), Err("ambiguous control")));
+    }
+
+    #[test]
+    fn refuse_navigation_from_active_attempt() {
+        for status in ["Not attempted", "Attempted", "Submitted"] {
+            let nodes = [button("My Courses"), button(&format!("Question: {}", status))];
+            assert!(matches!(navigation_target(&nodes, Some("My Courses")),
+                             Err("active attempt detected")));
+        }
+    }
+
+    #[test]
+    fn web_problem_keeps_last_requirement_and_skips_preview() {
+        let lines: Vec<_> = include_str!("../tools/fixtures/attempt_web.txt").lines().collect();
+        let problem = task_text(&lines);
+        assert_eq!(problem.first(), Some(&"Problem"));
+        assert_eq!(problem.last(), Some(&"https://www.wildlifesafari.com"));
+        assert!(problem.contains(&"Peacock"));
+    }
+
+    #[test]
+    fn preserve_partial_web_descriptions_and_other_screens() {
+        let missing_end = ["Header", "Problem", "Read this", "Live preview"];
+        assert_eq!(task_text(&missing_end), missing_end);
+        for sample in [include_str!("../tools/fixtures/attempt_mcq.txt"),
+                       include_str!("../tools/fixtures/results.txt")] {
+            let lines: Vec<_> = sample.lines().collect();
+            assert_eq!(task_text(&lines), lines);
+        }
+    }
+
+    #[test]
+    fn json_preserves_unicode_quotes_and_newlines() {
+        assert_eq!(json_string("α\n\"\\\t"), r#""α\u000a\"\\\u0009""#);
+    }
+}
