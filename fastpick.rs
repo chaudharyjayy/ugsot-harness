@@ -7,6 +7,8 @@
 //
 // Commands (mirror the bash harness output where practical):
 //   dump [max]              COUNT n, then: role @(x,y) WxH |title|desc|value
+//   brief [--problem] [--json]       text, item status, radio options and file tabs
+//   nav-target [label]      unique course navigation control or To do badge
 //   quiz                    AXStaticText values, one per line
 //   options                 RADIO @(x,y) title='[t]' desc='[d]' value='v'
 //   radios                  RADIO @(x,y) title='t' value='v'
@@ -56,6 +58,8 @@ const MAX_DEPTH: usize = 60;
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
     fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
+    fn AXUIElementCreateSystemWide() -> AXUIElementRef;
+    fn AXUIElementGetPid(el: AXUIElementRef, pid: *mut i32) -> i32;
     fn AXUIElementCopyAttributeValue(
         el: AXUIElementRef,
         attr: CFStringRef,
@@ -67,7 +71,7 @@ extern "C" {
         value: CFTypeRef,
     ) -> i32;
     fn AXUIElementPerformAction(el: AXUIElementRef, action: CFStringRef) -> i32;
-    fn AXValueGetValue(value: CFTypeRef, ty: i32, out: *mut c_void) -> i32;
+    fn AXValueGetValue(value: CFTypeRef, ty: i32, out: *mut c_void) -> u8;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -85,6 +89,7 @@ extern "C" {
     ) -> u8;
     fn CFGetTypeID(v: CFTypeRef) -> usize;
     fn CFStringGetTypeID() -> usize;
+    fn CFStringGetLength(s: CFStringRef) -> isize;
     fn CFBooleanGetTypeID() -> usize;
     fn CFNumberGetTypeID() -> usize;
     fn CFArrayGetCount(a: CFArrayRef) -> isize;
@@ -120,7 +125,9 @@ fn cf_to_string(v: CFTypeRef) -> String {
     unsafe {
         let tid = CFGetTypeID(v);
         if tid == CFStringGetTypeID() {
-            let mut buf = vec![0u8; 8192];
+            // Three UTF-8 bytes per UTF-16 code unit also covers surrogate pairs.
+            let capacity = CFStringGetLength(v) as usize * 3 + 1;
+            let mut buf = vec![0u8; capacity];
             let ok = CFStringGetCString(
                 v,
                 buf.as_mut_ptr() as *mut c_char,
@@ -179,7 +186,7 @@ fn point_attr(el: AXUIElementRef, name: &str) -> (f64, f64) {
     // kAXValueCGPointType = 1, kAXValueCGSizeType = 2
     let ok = unsafe { AXValueGetValue(v, 1, &mut p as *mut _ as *mut c_void) };
     unsafe { CFRelease(v) };
-    if ok == AX_SUCCESS {
+    if ok != 0 {
         (p.x, p.y)
     } else {
         (0.0, 0.0)
@@ -194,7 +201,7 @@ fn size_attr(el: AXUIElementRef, name: &str) -> (f64, f64) {
     let mut s = CGSizeF::default();
     let ok = unsafe { AXValueGetValue(v, 2, &mut s as *mut _ as *mut c_void) };
     unsafe { CFRelease(v) };
-    if ok == AX_SUCCESS {
+    if ok != 0 {
         (s.w, s.h)
     } else {
         (0.0, 0.0)
@@ -300,7 +307,7 @@ fn children_of(el: AXUIElementRef) -> Vec<AXUIElementRef> {
     out
 }
 
-fn walk(root: AXUIElementRef) -> Vec<Node> {
+fn walk(root: AXUIElementRef, with_geometry: bool) -> Vec<Node> {
     let mut nodes: Vec<Node> = Vec::new();
     let mut stack: VecDeque<(AXUIElementRef, usize)> = VecDeque::new();
     // The AXEnhancedUserInterface wake-up makes the app element list
@@ -317,12 +324,11 @@ fn walk(root: AXUIElementRef) -> Vec<Node> {
         let title = str_attr(el, "AXTitle");
         let desc = str_attr(el, "AXDescription");
         let value = str_attr(el, "AXValue");
-        let (x, y) = point_attr(el, "AXPosition");
-        let (w, h) = size_attr(el, "AXSize");
-        // Get real geometry from ancestor for virtualized elements. Nodes with
-        // fully non-zero geometry skip the walk: it costs two AX round-trips
-        // per parent level, and only 0x0 virtualized nodes need it.
-        let (rx, ry, rw, rh) = if x != 0.0 && y != 0.0 && w != 0.0 && h != 0.0 {
+        let (x, y) = if with_geometry { point_attr(el, "AXPosition") } else { (0.0, 0.0) };
+        let (w, h) = if with_geometry { size_attr(el, "AXSize") } else { (0.0, 0.0) };
+        // A position on the screen edge is valid. Only missing dimensions
+        // require extra round trips up the AX tree.
+        let (rx, ry, rw, rh) = if !with_geometry || (w > 0.0 && h > 0.0) {
             (0.0, 0.0, 0.0, 0.0)
         } else {
             ancestor_real_geometry(el)
@@ -375,6 +381,43 @@ fn ensure_enhanced(app: AXUIElementRef) {
             CFRelease(attr);
         }
     }
+}
+
+// Some Electron releases expose their window to System Events but omit it
+// from the app element's AXWindows/AXMainWindow attributes. If the app is
+// frontmost, recover the window by walking up from the system-wide focused
+// element, verifying every ancestor still belongs to the target PID.
+fn focused_window_for_pid(target_pid: i32) -> Option<AXUIElementRef> {
+    let system = unsafe { AXUIElementCreateSystemWide() };
+    if system.is_null() {
+        return None;
+    }
+    let (err, focused) = copy_attr(system, "AXFocusedUIElement");
+    unsafe { CFRelease(system); }
+    if err != AX_SUCCESS || focused.is_null() {
+        return None;
+    }
+
+    let mut current = focused as AXUIElementRef;
+    for _ in 0..32 {
+        let mut owner_pid = 0;
+        let pid_err = unsafe { AXUIElementGetPid(current, &mut owner_pid) };
+        if pid_err != AX_SUCCESS || owner_pid != target_pid {
+            unsafe { CFRelease(current); }
+            return None;
+        }
+        if str_attr(current, "AXRole") == "AXWindow" {
+            return Some(current);
+        }
+        let (parent_err, parent) = copy_attr(current, "AXParent");
+        unsafe { CFRelease(current); }
+        if parent_err != AX_SUCCESS || parent.is_null() {
+            return None;
+        }
+        current = parent as AXUIElementRef;
+    }
+    unsafe { CFRelease(current); }
+    None
 }
 
 fn press(el: AXUIElementRef) -> i32 {
@@ -453,6 +496,127 @@ fn matches_exact(n: &Node, needle: &str) -> bool {
         || normalize_whitespace(&n.value) == needle_norm
 }
 
+// The badge count is live and Electron sometimes inserts a non-breaking space.
+fn todo_label(label: &str) -> bool {
+    let mut words = label.split_whitespace();
+    if words.next() != Some("To") || words.next() != Some("do") {
+        return false;
+    }
+    match words.next() {
+        None => true,
+        Some(count) => count.bytes().all(|c| c.is_ascii_digit()) && words.next().is_none(),
+    }
+}
+
+fn task_text<'a>(lines: &'a [&str]) -> &'a [&'a str] {
+    // A partial match could hide a requirement or a Results rubric.
+    if !lines.iter().any(|line| line.trim() == "Live preview") {
+        return lines;
+    }
+    let start = lines.iter().position(|line| line.trim() == "Problem");
+    let end = lines.iter().rposition(|line| {
+        let text = line.trim();
+        text == "Saves automatically" || text.starts_with("Saves automatically ·")
+    });
+    match (start, end) {
+        (Some(first), Some(last)) if first + 1 < last => &lines[first..last],
+        _ => lines,
+    }
+}
+
+fn active_attempt(nodes: &[Node]) -> bool {
+    nodes.iter().any(|n| {
+        is_strip_circle(n)
+            || (n.role == "AXButton" && n.desc.ends_with(": Attempted"))
+            || (n.role == "AXRadioButton" && matches_exact(n, "Attempt Close Attempt"))
+            || (n.role == "AXStaticText" && n.value.starts_with("Exam in progress"))
+    })
+}
+
+fn navigation_target<'a>(nodes: &'a [Node], target: Option<&str>) -> Result<Option<&'a Node>, &'static str> {
+    if active_attempt(nodes) {
+        return Err("active attempt detected");
+    }
+    let mut hits = nodes.iter().filter(|n| {
+        is_pressable(n) && match target {
+            Some(label) => matches_exact(n, label),
+            None => [&n.title, &n.desc, &n.value].iter().any(|s| todo_label(s)),
+        }
+    });
+    let first = hits.next();
+    if hits.next().is_some() {
+        return Err("ambiguous control");
+    }
+    Ok(first)
+}
+
+// Keep the helper buildable with rustc alone. Rust's Debug escaping uses
+// \\u{...} for some characters, which is invalid in a JSON string.
+fn json_string(value: &str) -> String {
+    use std::fmt::Write;
+    let mut result = String::from("\"");
+    for c in value.chars() {
+        match c {
+            '"' => result.push_str("\\\""),
+            '\\' => result.push_str("\\\\"),
+            '\u{0}'..='\u{1f}' => write!(result, "\\u{:04x}", c as u32).unwrap(),
+            _ => result.push(c),
+        }
+    }
+    result.push('"');
+    result
+}
+
+fn json_strings(lines: &[&str]) -> String {
+    lines.iter().map(|s| json_string(s)).collect::<Vec<_>>().join(",")
+}
+
+fn show_brief(nodes: &[Node], problem_only: bool, json: bool) {
+    let text: Vec<&str> = nodes.iter()
+        .filter(|n| n.role == "AXStaticText" && !n.value.is_empty())
+        .map(|n| n.value.as_str()).collect();
+    if text.is_empty() || (text.iter().any(|s| s.trim() == "My Courses")
+        && text.last().map(|s| s.trim()) == Some("Settings")) {
+        std::process::exit(4);
+    }
+    let lines = if problem_only { task_text(&text) } else { &text };
+    let mut items = Vec::new();
+    let mut controls = Vec::new();
+    let mut radios = Vec::new();
+    for n in nodes.iter().filter(|n| is_pressable(n)) {
+        if n.role == "AXRadioButton" {
+            radios.push(n);
+        } else if is_strip_circle(n) || (n.role == "AXButton" && n.desc.ends_with(": Attempted")) {
+            items.push(n.desc.as_str());
+        } else {
+            for label in [&n.title, &n.desc, &n.value] {
+                if label.starts_with("Open course: ") || todo_label(label)
+                    || matches!(label.as_str(), "index.html" | "styles.css" | "script.js"
+                        | "Start Assessment" | "Continue Assessment"
+                        | "Start after-class attempt" | "Continue after-class attempt") {
+                    controls.push(label.as_str());
+                    break;
+                }
+            }
+        }
+    }
+    if json {
+        let options = radios.iter().map(|n| format!(
+            r#"{{"title":{},"description":{},"value":{}}}"#,
+            json_string(&n.title), json_string(&n.desc), json_string(&n.value)
+        )).collect::<Vec<_>>();
+        println!(r#"{{"text":[{}],"items":[{}],"controls":[{}],"radios":[{}]}}"#,
+            json_strings(lines), json_strings(&items), json_strings(&controls), options.join(","));
+    } else {
+        for line in lines { println!("{}", line); }
+        for item in items { println!("ITEM {}", item); }
+        for label in controls { println!("CONTROL {}", label); }
+        for n in radios {
+            println!("RADIO title={:?} description={:?} selected={:?}", n.title, n.desc, n.value);
+        }
+    }
+}
+
 fn center(n: &Node) -> (i64, i64) {
     // Use real geometry (from ancestor walk) when virtual geometry is zero
     // Virtualized elements report @(0,0) 0x0; their real position comes from parent
@@ -466,7 +630,7 @@ fn center(n: &Node) -> (i64, i64) {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
-        eprintln!("usage: .ugsot_fast dump|quiz|options|radios|strip|find <s>|pick <n> [--dry]|next|prev|goto <n>|gotoname <s>|finish|confirm|back|press <s>|pressn <n> <s>|pressexact <s>|list [s]|header [--dry]");
+        eprintln!("usage: .ugsot_fast brief [--problem] [--json]|nav-target [label]|dump|quiz|options|radios|strip|find <s>|pick <n> [--dry]|next|prev|goto <n>|gotoname <s>|finish|confirm|back|press <s>|pressn <n> <s>|pressexact <s>|list [s]|header [--dry]");
         std::process::exit(2);
     }
     let dry = args.iter().any(|a| a == "--dry" || a == "dry-run" || a == "-n");
@@ -488,31 +652,89 @@ fn main() {
     }
 
     ensure_enhanced(app);
-    // Window: AXWindows[0] of the app element; fall back to app element.
+    // Electron can expose a small utility window before the renderer window.
+    // Choose the largest live window; never walk the app element as a fallback
+    // because a collapsed renderer can make its AXChildren self-referential.
     let win_el: AXUIElementRef = {
         let (err, v) = copy_attr(app, "AXWindows");
-        let mut w: AXUIElementRef = app;
+        let mut best: Option<AXUIElementRef> = None;
+        let mut fallback_window: Option<AXUIElementRef> = None;
+        let mut best_area = 0.0_f64;
+        let mut window_count = -1_isize;
         if err == AX_SUCCESS && !v.is_null() {
             unsafe {
-                if CFArrayGetCount(v as CFArrayRef) > 0 {
-                    let first = CFArrayGetValueAtIndex(v as CFArrayRef, 0);
-                    if !first.is_null() {
-                        w = CFRetain(first) as AXUIElementRef;
+                let n = CFArrayGetCount(v as CFArrayRef);
+                window_count = n;
+                for i in 0..n {
+                    let candidate = CFArrayGetValueAtIndex(v as CFArrayRef, i);
+                    if candidate.is_null() {
+                        continue;
+                    }
+                    let candidate = CFRetain(candidate) as AXUIElementRef;
+                    let (width, height) = size_attr(candidate, "AXSize");
+                    let area = width * height;
+                    if width > 0.0 && height > 0.0 && area > best_area {
+                        if let Some(previous) = best.replace(candidate) {
+                            CFRelease(previous);
+                        }
+                        best_area = area;
+                    } else if width <= 0.0 || height <= 0.0 {
+                        // AXValueGetValue can fail for window geometry on some
+                        // Electron builds. Retain the last window as fallback;
+                        // AXWindows is normally ordered utility-first, content-last.
+                        if let Some(previous) = fallback_window.replace(candidate) {
+                            CFRelease(previous);
+                        }
+                    } else {
+                        CFRelease(candidate);
                     }
                 }
                 CFRelease(v);
             }
         }
-        w
+        if best.is_none() {
+            best = fallback_window.take();
+        }
+        if let Some(unused) = fallback_window {
+            unsafe { CFRelease(unused); }
+        }
+        // Some Electron builds omit AXWindows while still publishing the
+        // active window through these app-level attributes.
+        let mut fallback_status = String::new();
+        if best.is_none() {
+            for attr_name in ["AXFocusedWindow", "AXMainWindow"] {
+                let (attr_err, candidate) = copy_attr(app, attr_name);
+                fallback_status.push_str(&format!("{}={}; ", attr_name, attr_err));
+                if attr_err != AX_SUCCESS || candidate.is_null() {
+                    continue;
+                }
+                best = Some(candidate as AXUIElementRef);
+                break;
+            }
+        }
+        if best.is_none() {
+            best = focused_window_for_pid(pid);
+            if best.is_none() {
+                fallback_status.push_str("AXFocusedUIElement ancestor=unavailable; ");
+            }
+        }
+        match best {
+            Some(window) => window,
+            None => {
+                eprintln!("NO_WINDOW: uGSOT Student (pid={}) has no accessible window (AXWindows err={}, count={}, {}). Restore the app window from the Dock and retry.", pid, err, window_count, fallback_status);
+                std::process::exit(3);
+            }
+        }
     };
 
-    let mut nodes = walk(win_el);
+    let with_geometry = !matches!(cmd, "brief" | "quiz" | "header" | "strip");
+    let mut nodes = walk(win_el, with_geometry);
     // The enhanced-UI wake-up can take a moment on a cold renderer; if the
     // tree still looks collapsed, give it one short retry before giving up.
     if nodes.len() <= 10 {
         std::thread::sleep(std::time::Duration::from_millis(900));
         ensure_enhanced(app);
-        let retry = walk(win_el);
+        let retry = walk(win_el, with_geometry);
         if retry.len() > nodes.len() {
             nodes = retry;
         }
@@ -546,6 +768,21 @@ fn main() {
     };
 
     match cmd {
+        "brief" => show_brief(&nodes, args.iter().any(|s| s == "--problem"), args.iter().any(|s| s == "--json")),
+        "nav-target" => {
+            // Private to open-todo. Exit 4 only when no action was attempted,
+            // so a slow page can be polled without double-pressing a control.
+            let target = arg1.map(String::as_str);
+            let label = target.unwrap_or("To do");
+            match navigation_target(&nodes, target) {
+                Ok(Some(node)) => do_press(node, label),
+                Ok(None) => std::process::exit(4),
+                Err(reason) => {
+                    eprintln!("open-todo: {} ({})", reason, label);
+                    std::process::exit(1);
+                }
+            }
+        }
         "dump" => {
             let max: usize = arg1
                 .and_then(|s| s.parse::<usize>().ok())

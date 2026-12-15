@@ -40,6 +40,8 @@ per machine.
 | `ugsot nav <tab>` | Click a sidebar/nav item by visible text |
 | `ugsot click <text>` | Click any element whose visible text matches |
 | `ugsot quiz` | Quiz status: heading, progress (n/m), question, options |
+| `ugsot open-todo "Full course title"` | Open My Courses, the exact course, Assessments and the current To do filter. Waits for controls and stops on ambiguous labels. |
+| `ugsot brief [--problem] [--json]` | Read page text, item status, radio labels and file buttons in one native accessibility pass. With `--problem`, trim a recognized web Description to its requirements. |
 | `ugsot desc` | Full problem Description (WebDev) via AX |
 | `ugsot results` | Results pane checks (WebDev) |
 | `ugsot options` | OCR every radio option row (A–D) |
@@ -56,6 +58,7 @@ per machine.
 | `ugsot run` / `submitcode` | Run / submit coding answer |
 | `ugsot editor` | Read editor contents |
 | `ugsot web <html> <css>` / `webinline <file>` | Paste WebDev files |
+| `ugsot webpaste <file>` | Replace the focused web editor selection after Select All. Select the intended file tab and click in its editor first. `webpaste --check` verifies focus without editing. |
 | `ugsot shot [path]` | Screenshot the app window |
 | `ugsot state` | Print saved session state |
 
@@ -76,6 +79,15 @@ ugsot back                  # return to Homework for the next assessment
 ```
 
 Never assume content — always re-run `quiz`/`options` after navigating.
+
+Run `./build.sh` after updating the CLI. Both `open-todo` and `brief` require the
+native helper. `open-todo` stops when it detects an active attempt. After
+navigation use `./ugsot brief` to check the course, filter and visible cards.
+Use `./ugsot brief --problem` for a web task. It keeps the full text if the
+Description boundaries are missing. Add `--json` to either brief command for
+structured output. `webpaste` uses the clipboard and replaces the editable
+contents of the currently focused file. Verify the file tab before pasting
+and check the result in the preview.
 
 ## Fast path (Rust)
 
