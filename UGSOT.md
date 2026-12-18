@@ -1,61 +1,42 @@
-# uGSOT Student — CLI Harness
+# Command reference
 
-Agent-native CLI for the **uGSOT Student** Electron app (`com.ugsot.student`),
-installed at `/Applications/uGSOT Student.app`, UI served locally on
-`http://localhost:61889`. The harness drives the **running app** through the
-macOS accessibility tree (System Events) and reads math-rendered quiz options
-via macOS Vision OCR. It hardcodes **no questions** — everything is read live
-from the screen; the calling agent decides answers.
+Run `./ugsot --help` for the command list. Each command operates on the current
+Student screen unless its description specifies a file or a different app.
 
-## Install
+| Inspection | Output |
+| --- | --- |
+| `focus` | Activate Student, print window geometry and the header |
+| `header` | Page markers, question totals, radio count and node count |
+| `read`, `quiz`, `desc` | Static text in document order |
+| `brief [--json] [--problem]` | Text, items, controls and radio states from one snapshot. Problem mode trims a recognized web description only when both boundaries are present. |
+| `options`, `radios`, `strip` | Answer controls with labels or selected values, or item status in strip order |
+| `list [text]`, `find <text>`, `dump [limit]` | Indexed pressable matches, all matching nodes, or the raw tree |
+| `editor`, `state` | First accessible text area, or the local session file with an empty object as default |
+| `shot [path]` | Capture the foreground Student window bounds to an image |
+| `exam status [--json]` | Report whether upGrad SOT Exam is closed, foreground, background or unavailable. The check reads application status only. |
 
-```bash
-# already at ~/scripts/ugsot-harness/ugsot  (chmod +x done)
-# OCR binary .ocr_bin is compiled from ocr.swift against MacOSX15.4.sdk
-```
+## Student actions
 
-Requires: Screen Recording + Accessibility permission for the terminal,
-Xcode CLT (for OCR recompile only).
+| Action | Behavior |
+| --- | --- |
+| `nav <text>`, `back` | Navigate with a page-change check, or use Back |
+| `open-todo "Course name"` | Check each exact target from My Courses through Assessments to the current To do badge. Stops on ambiguity or an open attempt. |
+| `press <text>`, `click <text>` | Select the first substring match |
+| `pressn <n> <text>`, `clickn <n> <text>` | Use a one-based position from the matching list |
+| `pressexact <text>` | Match a complete label with nonbreaking spaces normalized |
+| `scroll [lines]` | Scroll at the window center. Negative values scroll down. Default is -10. |
+| `start` | Select the first Start or Continue control on Homework. OCR is available when the app exposes only pixels. |
+| `goto <n>`, `gotoname <text>`, `next`, `prev` | Navigate within an attempt |
+| `pick <n>` | Select a one-based radio option. The attempt tab is excluded. Check the selected value with `radios`. |
+| `code <file>`, `webinline <html>`, `web <html> <css>` | Focus a Student editor and paste validated files. Check the intended editor and preview after pasting. |
+| `webpaste --check`, `webpaste <file>` | Check the focused web editor or replace its editable contents via the clipboard |
+| `run`, `submitcode`, `results` | Press Run or Submit for the current item, or open Results and read the changed pane |
+| `finish`, `confirm` | Open the finish prompt, then confirm an identified dialog. Finishing can lock the attempt. |
 
-## Commands
+For repeated labels, inspect `list` before selecting a target. A missing or
+collapsed accessibility tree gives an incomplete view of the page. Restore the
+Student window from the Dock and check `header` before continuing. A score
+requires confirmation from the result screen.
 
-| Command | What it does |
-|---|---|
-| `ugsot focus` | Bring app to front, print window geometry `x y w h` |
-| `ugsot read` | Dump all readable text on the current page (tree order) |
-| `ugsot read --json` | Same, machine-readable |
-| `ugsot nav <tab>` | Click a sidebar/nav item by visible text (e.g. `ugsot nav Homework`) |
-| `ugsot click <text>` | Click any element whose visible text matches |
-| `ugsot quiz` | Quiz status: page heading, progress (n/m), question text, option letters |
-| `ugsot options` | OCR every radio option row, print `A: …, B: …` |
-| `ugsot radios` | List radio options: index, label, selected state, geometry |
-| `ugsot pick <A-D\|n>` | Select a radio option |
-| `ugsot checks` / `ugsot check <n>` | List / toggle checkbox answers |
-| `ugsot fields` / `ugsot type <text>` | List text fields / type into focused field |
-| `ugsot next` / `ugsot prev` | Click Next / Previous in the quiz |
-| `ugsot submit` | Click Submit / Hand in (confirm before use — it grades) |
-| `ugsot shot [path]` | Screenshot the app window |
-| `ugsot ocr x y w h` | OCR an arbitrary screen region |
-| `ugsot state` | Print saved session state JSON |
-
-## Standard loop for any quiz question
-
-```bash
-ugsot nav Homework          # open section
-ugsot click Continue        # open the "UP NEXT" item (or click Start)
-ugsot quiz                  # read question text + option letters
-ugsot options               # OCR the option contents (A/B/C/D rows)
-# … agent solves the question, then:
-ugsot pick D                # select the correct option
-ugsot next                  # go to next question; repeat quiz/options
-```
-
-`next due`, badges (`59 to submit`), and per-question layouts may differ —
-always re-run `quiz` + `options` after navigating; never assume content.
-
-## Notes / limitations
-
-- MathML option labels are invisible to the AX tree; `options` OCRs each
-  option row (3x upscale) so answers are read from pixels, not guesses.
-- `submit` performs a graded action — the calling agent must confirm first.
-- State (last nav, last pick, OCR results) is saved to `session.json`.
+`UGSOT_PID` can disambiguate Student instances. The executable must match the
+Student application. The Exam status check is independent of this setting.

@@ -266,8 +266,6 @@ for n in &nodes {
 
 ## The -2741 Bug (AppleScript Needle Quoting)
 
-As documented in AGENT_BRIEF.md §5.7:
-
 When AppleScript receives an NBSP (U+00A0) in a label like "To do 12" and an agent tries to press it with a regular-space needle "To do 12", the matching works in our Rust helper. However, if the Rust helper falls back to AppleScript (via the `ugsot` bash wrapper), the AppleScript needle is spliced into the script unquoted, causing:
 
 ```
@@ -296,14 +294,6 @@ pressn 1 "$(printf 'To\xc2\xa0do 12')"
 1. **`.gitignore`** - Added `*.rmeta` and `*.rcgu.o` for Rust artifacts
 2. **`fastpick.rs`** - All AX layer fixes (see diff above)
 
----
-
-## Files Not Touched (per ownership rules)
-
-- `README.md`, `UGSOT.md`, `OVERALL_SUMMARY.md` (OpenCode's)
-- `tools/**` (FreePi's)
-- `ugsot` (Buffy's)
-- `ASSESSMENT_LOGIC_CORES.md`, `PROMPT_FOR_OTHER_AGENT.md` (Buffy's)
 ---
 
 ## Addendum — landing pass (12 Dec ~23:15)

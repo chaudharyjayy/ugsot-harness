@@ -1,7 +1,7 @@
 //! Offline tests for fastpick.rs
 //! Tests geometry walk, NBSP normalization, and duplicate label detection
 //!
-//! Run with: cargo test --offline
+//! Run with: ./tests/offline_check.sh
 
 /// Normalizes NBSP (U+00A0) and other whitespace variants for reliable matching.
 /// This mirrors the implementation in fastpick.rs
@@ -125,7 +125,7 @@ fn test_duplicate_radio_detection() {
 
     // Both have title "A", so picking radio 1 should give first one
     let first_a = radios.iter().find(|r| r.role == "AXRadioButton" && r.title == "A");
-    assert!(first_a.is_some());
+    assert_eq!(first_a.unwrap().value, "A");
 }
 
 // ============================================================================
@@ -213,6 +213,7 @@ fn test_virtualized_row_geometry() {
     assert_eq!(x, 0.0);
     assert_eq!(y, 0.0);
 
+    assert_eq!((w, h), (0.0, 0.0));
     // In real implementation, this would walk up to parent
     // and inherit: (100, 200, 400, 300) from parent container
 }
@@ -265,10 +266,6 @@ fn test_center_calculation() {
 fn test_center_with_real_geometry() {
     // Virtualized element: virtual @(0,0) 0x0, real @(100,200) 400x300
     // Should use real for pressing
-    let virtual_x = 0.0;
-    let virtual_y = 0.0;
-    let virtual_w = 0.0;
-    let virtual_h = 0.0;
     let real_x = 100.0;
     let real_y = 200.0;
     let real_w = 400.0;

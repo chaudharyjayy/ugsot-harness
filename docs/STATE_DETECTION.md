@@ -22,7 +22,7 @@ python3 tools/state.py --text tools/fixtures/<name>.txt
 | 10 | `collapsed` | — | nodes 2–17 | `collapsed.txt` | synthetic |
 | 11 | `unknown` | — (evidence empty by design) | none matched | `unknown.txt` | synthetic, deliberately ambiguous |
 
-Node-count fingerprints measured by Buffy (AGENT_BRIEF §5): collapsed 1–17,
+Observed node counts include a collapsed tree at 1–17,
 sidebar 137, grid 394–396, subject 1162–1174, lecture video 1 = AXHelpTag.
 
 ## Rules that matter

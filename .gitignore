@@ -1,5 +1,7 @@
 # Per-machine build artifacts — rebuild with ./build.sh
 .ugsot_fast
+/ugsot-cli
+/.ugsot-build.*/
 .ocr_bin
 # Rust compilation artifacts
 *.rmeta
@@ -8,3 +10,7 @@
 session.json
 # macOS noise
 .DS_Store
+
+# Local account and agent notes
+/COURSE_CARDS.md
+/PROMPT_FOR_*.md
