@@ -29,6 +29,9 @@ expect_usage_error pick 0
 expect_usage_error pressn 0 label
 expect_usage_error exam pick 1
 expect_usage_error brief --unknown
+expect_usage_error question --unknown
+expect_usage_error question --json --json
+expect_usage_error exam question
 expect_usage_error open-todo ''
 expect_usage_error web only-one-file
 expect_usage_error scroll invalid

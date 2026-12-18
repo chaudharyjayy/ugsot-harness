@@ -38,12 +38,25 @@ means macOS accepted the action. Verify the resulting screen with `header` or
 control, or the first step of a route. File commands in dry mode print their
 arguments without opening a file or sending keystrokes.
 
+## Read a practice question
+
+Bring Student to the front with a practice question open. Run
+`./ugsot question` for text or `./ugsot question --json` for structured output.
+The reader takes an accessibility snapshot without fetching coordinates,
+taking a screenshot, reading the clipboard or contacting a backend. It reports
+the stem, ordered radio buttons and checkboxes, selection states, and available
+descriptions of diagrams and formulas. Check `review` for missing information.
+It leaves the controls unchanged.
+
 ## Implementation
 
 - [fastpick.rs](fastpick.rs) connects to the Student process, selects its window,
   and batches each node's text and children into one accessibility request.
   Unsupported controls fall back to individual attribute reads.
 - [cli.rs](cli.rs) parses commands, selects controls and formats responses.
+- [question.rs](question.rs) identifies the question boundaries.
+  [choices.rs](choices.rs) reads controls and [diagrams.rs](diagrams.rs)
+  collects accessible text alternatives within those boundaries.
 - [desktop.rs](desktop.rs) handles app status, window bounds, file input, scrolling
   and screenshots. The editor uses a focused AppleScript helper. The student
   Homework fallback uses Swift Vision OCR.

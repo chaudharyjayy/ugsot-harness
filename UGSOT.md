@@ -8,12 +8,32 @@ Student screen unless its description specifies a file or a different app.
 | `focus` | Activate Student, print window geometry and the header |
 | `header` | Page markers, question totals, radio count and node count |
 | `read`, `quiz`, `desc` | Static text in document order |
+| `question [--json]` | Read the current practice question, choice labels, selection states and diagram descriptions from foreground Student. Requires the Rust build. |
 | `brief [--json] [--problem]` | Text, items, controls and radio states from one snapshot. Problem mode trims a recognized web description only when both boundaries are present. |
 | `options`, `radios`, `strip` | Answer controls with labels or selected values, or item status in strip order |
 | `list [text]`, `find <text>`, `dump [limit]` | Indexed pressable matches, all matching nodes, or the raw tree |
 | `editor`, `state` | First accessible text area, or the local session file with an empty object as default |
 | `shot [path]` | Capture the foreground Student window bounds to an image |
 | `exam status [--json]` | Report whether upGrad SOT Exam is closed, foreground, background or unavailable. The check reads application status only. |
+
+## Question output
+
+The reader recognizes a numbered question, a choice instruction with controls,
+or a web problem with autosave and preview markers. It exits with a nonzero
+status if the context is missing. The existing `brief` output is unchanged.
+
+| JSON field | Meaning |
+| --- | --- |
+| `heading`, `instruction`, `stem` | Question heading, choice instruction when present and exposed text before the first answer control |
+| `choices` | Ordered controls with `kind` (`radio` or `checkbox`), `label` and `selected`. The state is `true`, `false` or `null` for unknown or mixed. |
+| `diagrams` | Text alternatives and captions in document order, up to 320 characters each. An exposed image without a useful label becomes `null`. |
+| `review` | Checks for missing text, missing controls, incomplete labels and missing or shortened descriptions |
+
+The reader preserves repeated labels. If Student exposes only flat text, the
+text stays in the stem and `no_choice_controls` signals missing control data.
+An empty `review` cannot guarantee completeness. Content absent from the
+accessibility tree, including a diagram rendered only as pixels, may go
+undetected. No screenshot or OCR fallback runs for this command.
 
 ## Student actions
 

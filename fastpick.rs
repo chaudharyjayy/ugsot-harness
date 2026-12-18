@@ -1,6 +1,9 @@
 // Native uGSOT Student CLI. Build with ./build.sh on macOS.
+mod choices;
 mod cli;
 mod desktop;
+mod diagrams;
+mod question;
 
 use std::collections::HashSet;
 use std::ffi::CString;
@@ -253,8 +256,10 @@ fn ancestor_real_geometry(el: AXUIElementRef) -> (f64, f64, f64, f64) {
     (x, y, w, h)
 }
 
+#[derive(Default)]
 struct Node {
     el: AXUIElementRef,
+    depth: usize,
     role: String,
     title: String,
     desc: String,
@@ -393,6 +398,7 @@ fn walk(root: AXUIElementRef, with_geometry: bool) -> Vec<Node> {
         };
         nodes.push(Node {
             el,
+            depth,
             role,
             title,
             desc,

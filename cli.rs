@@ -5,6 +5,7 @@ type Result<T> = std::result::Result<T, String>;
 const HELP: &str = "\
 Usage: ./ugsot <command> [arguments]
   Inspect   header | read | brief [--problem] [--json] | quiz | desc | editor
+            question [--json]    (foreground Student text and accessible labels)
             strip | options | radios | list [text] | find <text> | dump [max] | state
   Navigate  focus | nav <text> | open-todo <course> | scroll [lines] | back
             press <text> | pressn <n> <text> | pressexact <text> | click | clickn
@@ -30,6 +31,7 @@ fn index(s: &str) -> usize {
 fn validate(cmd: &str, args: &[&str]) {
     let valid = match cmd {
         "brief" => args.iter().all(|s| matches!(*s, "--json" | "--problem")),
+        "question" => matches!(args, [] | ["--json"]),
         "exam" => matches!(args, ["status"] | ["status", "--json"]),
         "press" | "pressexact" | "nav" | "find" | "gotoname" => !args.join(" ").trim().is_empty(),
         "open-todo" | "code" | "webinline" | "webpaste" => {
@@ -97,12 +99,13 @@ pub(super) fn run(argv: Vec<String>) -> Result<()> {
         "scroll" => return desktop::scroll(&student, args.first().copied().unwrap_or("-10")),
         "code" | "web" | "webinline" => return desktop::paste_files(&student, cmd, &args),
         "open-todo" => return open_todo(&student, args[0], dry),
+        "question" => desktop::require_front(&student)?,
         _ => {}
     }
 
     let geometry = !matches!(
         cmd,
-        "brief" | "read" | "quiz" | "desc" | "editor" | "header" | "strip"
+        "brief" | "question" | "read" | "quiz" | "desc" | "editor" | "header" | "strip"
     );
     let nodes = student.snapshot(geometry);
     if nodes.len() <= 10 && !matches!(cmd, "header" | "dump" | "find" | "list") {
@@ -110,6 +113,10 @@ pub(super) fn run(argv: Vec<String>) -> Result<()> {
     }
     match cmd {
         "header" => header(&nodes),
+        "question" => {
+            desktop::require_front(&student)?;
+            question::show(&nodes, args.contains(&"--json"))?;
+        }
         "brief" => {
             show_brief(
                 &nodes,
@@ -436,6 +443,7 @@ mod tests {
     fn control(role: &str, title: &str) -> Node {
         Node {
             el: std::ptr::null(),
+            depth: 0,
             role: role.into(),
             title: title.into(),
             desc: String::new(),

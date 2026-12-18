@@ -347,6 +347,7 @@ mod web_flow {
     fn button(description: &str) -> Node {
         Node {
             el: std::ptr::null(),
+            depth: 0,
             role: "AXButton".into(),
             desc: description.into(),
             title: String::new(),
